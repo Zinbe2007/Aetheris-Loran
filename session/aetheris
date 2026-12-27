@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Aetheris 快捷启动别名 (aetheris -> aetheris-loran)
+# =============================================================================
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -x "$SCRIPT_DIR/aetheris-loran" ]; then
+    exec "$SCRIPT_DIR/aetheris-loran" "$@"
+elif [ -x "/usr/bin/aetheris-loran" ]; then
+    exec /usr/bin/aetheris-loran "$@"
+else
+    exec aetheris-loran "$@"
+fi
+

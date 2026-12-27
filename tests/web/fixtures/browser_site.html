@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Aetheris Browser · 验收站点</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0b0c10; color: #F4F1EA;
+         font-family: "Noto Sans SC", system-ui, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 64px 48px 120px; }
+  h1 { font-size: 44px; margin: 0 0 8px; }
+  p { color: #B9B3A8; font-size: 20px; line-height: 1.7; }
+  .cards { display: flex; gap: 18px; margin-top: 36px; flex-wrap: wrap; }
+  a, button { display: inline-flex; align-items: center; justify-content: center;
+              min-width: 240px; height: 74px; padding: 0 26px; border-radius: 18px;
+              background: #1B1E25; border: 1px solid #3B404C; color: #F4F1EA;
+              font-size: 22px; text-decoration: none; }
+  a:focus, button:focus { outline: none; border-color: #EACBA9; background: #242831; }
+  #status { margin-top: 40px; color: #C98B5E; font-size: 18px; }
+  audio { width: 100%; margin-top: 28px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Aetheris Browser 验收站点</h1>
+  <p>用于验证真实 Chromium 渲染、多标签页、历史、收藏、下载、媒体播放与全屏。</p>
+  <div class="cards">
+    <a id="next-link" href="browser_page2.html" tabindex="0">打开第二页</a>
+    <a id="download-link" href="sample.bin" download="aetheris-sample.bin" tabindex="0">下载测试文件</a>
+    <button id="fullscreen-button" tabindex="0">进入网页全屏</button>
+  </div>
+  <audio id="audio" controls loop></audio>
+  <div id="status">初始化中…</div>
+</main>
+<script>
+(function () {
+  const status = document.getElementById('status');
+  try { localStorage.setItem('aetheris.browser.test', 'ok'); } catch (e) { console.log('[FIXTURE] localStorage error ' + e); }
+  try {
+    const req = indexedDB.open('aetheris-browser-test', 1);
+    req.onupgradeneeded = function () { req.result.createObjectStore('kv'); };
+    req.onsuccess = function () { status.textContent = 'LocalStorage / IndexedDB 可用'; };
+    req.onerror = function () { status.textContent = 'IndexedDB 不可用'; };
+  } catch (e) { status.textContent = 'IndexedDB 异常'; }
+
+  // 运行时生成 1 秒 WAV，验证真实网页音频链路，无需外部媒体文件。
+  const sampleRate = 8000, seconds = 1;
+  const buffer = new ArrayBuffer(44 + sampleRate * seconds * 2);
+  const view = new DataView(buffer);
+  const writeStr = function (offset, text) {
+    for (let i = 0; i < text.length; ++i) view.setUint8(offset + i, text.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF'); view.setUint32(4, 36 + sampleRate * seconds * 2, true);
+  writeStr(8, 'WAVE'); writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true); view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true); writeStr(36, 'data');
+  view.setUint32(40, sampleRate * seconds * 2, true);
+  for (let i = 0; i < sampleRate * seconds; ++i) {
+    const value = Math.round(Math.sin(2 * Math.PI * 220 * i / sampleRate) * 1200);
+    view.setInt16(44 + i * 2, value, true);
+  }
+  const audio = document.getElementById('audio');
+  audio.src = URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
+  audio.volume = 0.35;
+  const playPromise = audio.play();
+  if (playPromise) playPromise.then(function () {
+    console.log('[FIXTURE] audio=play');
+  }).catch(function (e) {
+    console.log('[FIXTURE] audio=blocked ' + e);
+  });
+
+  document.getElementById('download-link').addEventListener('click', function () {
+    console.log('[FIXTURE] click=download');
+  });
+  document.getElementById('next-link').addEventListener('click', function () {
+    console.log('[FIXTURE] click=next');
+  });
+  document.getElementById('fullscreen-button').addEventListener('click', function () {
+    console.log('[FIXTURE] click=fullscreen');
+    if (document.documentElement.requestFullscreen)
+      document.documentElement.requestFullscreen();
+  });
+  document.addEventListener('fullscreenchange', function () {
+    console.log('[FIXTURE] fullscreen=' + (document.fullscreenElement ? 'true' : 'false'));
+  });
+  document.addEventListener('focusin', function (e) {
+    if (e.target && e.target.id)
+      console.log('[FIXTURE] focus=' + e.target.id);
+  });
+  document.getElementById('next-link').focus();
+  console.log('[FIXTURE] ready');
+})();
+</script>
+</body>
+</html>

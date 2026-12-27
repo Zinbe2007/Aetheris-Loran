@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Aetheris Browser · 全屏验收</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #07080A; color: #F4F1EA;
+               font-family: "Noto Sans SC", system-ui, sans-serif; }
+  main { height: 100%; display: flex; flex-direction: column;
+         align-items: center; justify-content: center; gap: 28px; }
+  h1 { font-size: 46px; margin: 0; }
+  p { color: #B9B3A8; font-size: 21px; }
+  button { min-width: 340px; height: 84px; border-radius: 20px; font-size: 24px;
+           background: #1B1E25; border: 1px solid #3B404C; color: #F4F1EA; }
+  button:focus { outline: none; border-color: #EACBA9; background: #242831; }
+</style>
+</head>
+<body>
+<main>
+  <h1>网页全屏验收</h1>
+  <p>按确认进入全屏，再按返回退出全屏。</p>
+  <button id="fs" autofocus>进入网页全屏</button>
+</main>
+<script>
+  const button = document.getElementById('fs');
+  button.focus();
+  button.addEventListener('click', function () {
+    console.log('[FIXTURE] click=fullscreen');
+    if (document.documentElement.requestFullscreen)
+      document.documentElement.requestFullscreen();
+  });
+  document.addEventListener('fullscreenchange', function () {
+    console.log('[FIXTURE] fullscreen=' + (document.fullscreenElement ? 'true' : 'false'));
+  });
+  console.log('[FIXTURE] fullscreen page ready');
+</script>
+</body>
+</html>

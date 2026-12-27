@@ -1,0 +1,2 @@
+# Sampling window used only when GetSnapshot(true) is requested.
+cpu_sample_window_ms = 200

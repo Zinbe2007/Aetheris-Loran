@@ -1,0 +1,34 @@
+{
+  "//": "Aetheris 大屏网页运行时站点规则。复制到 ~/.config/aetheris/web_rules.json 后按需修改。",
+  "default": {
+    "script": true,
+    "navigation": "managed",
+    "scroll": true,
+    "mediaKeys": true,
+    "textInput": true
+  },
+  "sites": [
+    {
+      "//": "原生空间导航：完全交回 Chromium，适合已有完善键盘支持的老站点",
+      "match": "example.com",
+      "navigation": "native"
+    },
+    {
+      "//": "关闭适配脚本：用于银行 / 支付等高风险页面，按键原样交给网页",
+      "match": "*.bank.com",
+      "script": false,
+      "navigation": "native"
+    },
+    {
+      "//": "完全关闭运行时接管（仅保留返回桌面），用于兼容性异常的站点",
+      "match": "legacy.example.org",
+      "navigation": "off",
+      "script": false
+    },
+    {
+      "//": "按路径前缀匹配：只对门户页启用受控导航",
+      "match": "example.net/portal",
+      "navigation": "managed"
+    }
+  ]
+}

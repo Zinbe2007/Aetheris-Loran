@@ -1,0 +1,39 @@
+.TH AETHERIS-SYSTEM-INFO 8 "2026-12-20" "Aetheris 0.1.0" "System Administration"
+.SH NAME
+aetheris-system-info \- read-only Aetheris Linux system information service
+.SH SYNOPSIS
+.B aetheris-system-info
+[\-\-config PATH] [\-\-bus-address ADDRESS] [serve | dump | validate-config]
+.SH DESCRIPTION
+Collects CPU, memory, root filesystem, load average, uptime, kernel, hostname
+and os-release data directly from Linux. The D-Bus interface
+.B io.aetheris.SystemInfo1
+at
+.B /io/aetheris/SystemInfo1
+exposes only read methods. It never controls power, mounts, accounts or files.
+.SH METHODS
+.TP
+.B GetSnapshot(b sample_cpu)
+Returns a schema-versioned UTF-8 JSON snapshot. CPU usage is null unless requested.
+.TP
+.B GetIdentity()
+Returns service version, schema version, PID and capability flags.
+.SH OPTIONS
+.TP
+.BI \-\-config " PATH"
+Read TOML configuration. Default: /etc/aetheris/system-info.toml.
+.TP
+.BI \-\-bus-address " ADDRESS"
+Testing override for the D-Bus address. Do not use in the production unit.
+.TP
+.B \-\-once
+Collect once without owning a bus name.
+.SH ENVIRONMENT
+AETHERIS_LOG_FORMAT=stderr forces text logs instead of journald.
+RUST_LOG controls the tracing filter. No secrets are logged.
+.SH EXIT STATUS
+0 success, 1 collection/runtime error, 2 invalid configuration or arguments.
+.SH FILES
+/etc/aetheris/system-info.toml
+.SH SEE ALSO
+systemctl(1), busctl(1), dbus-daemon(1)

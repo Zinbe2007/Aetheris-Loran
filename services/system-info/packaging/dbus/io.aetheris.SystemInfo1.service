@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=io.aetheris.SystemInfo1
+User=aetheris-system-info
+Exec=/usr/bin/aetheris-system-info serve --config /etc/aetheris/system-info.toml
+SystemdService=aetheris-system-info.service

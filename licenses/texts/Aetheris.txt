@@ -1,0 +1,8 @@
+Aetheris 观澜 · Loran
+https://github.com/Zinbe2007/Aetheris-Loran
+
+本项目源代码采用 GNU General Public License v3.0 or later (SPDX: GPL-3.0-or-later) 许可发布。
+完整许可条款请参见同目录下的 GPL-3.0.txt。
+
+注意：项目中嵌入的 MiSans 字体为小米科技免费商用授权（非开源），不在 GPL-3.0-or-later 覆盖范围内；
+其独立授权条款请参见“设置 → 关于 → 字体授权”或 MiSans.txt。

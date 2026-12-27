@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Aetheris Web 测试 · 长文章</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #12100E; color: #E7E0D4;
+         font-family: "Noto Serif SC", Georgia, serif; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 64px 40px 200px; }
+  h1 { font-size: 40px; line-height: 1.25; margin: 0 0 12px; color: #F6F1E8;
+       font-family: system-ui, "Noto Sans SC", sans-serif; }
+  .meta { color: #8E8579; font-size: 16px; margin-bottom: 40px;
+          font-family: system-ui, sans-serif; }
+  p { font-size: 21px; line-height: 2.0; margin: 0 0 28px; }
+  a { color: #D2B49A; }
+  a:focus { outline: 3px solid #B47B55; outline-offset: 3px; border-radius: 4px; }
+  .anchor { display: inline-block; padding: 6px 14px; margin: 24px 0;
+            border: 1px solid #4A423A; border-radius: 10px; background: #1D1B20;
+            font-family: system-ui, sans-serif; font-size: 16px; color: #E7E0D4; }
+  .anchor:focus { outline: none; border-color: #B47B55; background: #27242A; }
+  #readout { position: fixed; right: 24px; bottom: 24px; padding: 14px 18px;
+             background: #1B1917; border: 1px solid #35302A; border-radius: 12px;
+             font-family: ui-monospace, monospace; font-size: 15px; color: #B9B0A4; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>观澜 · 长文章滚动与焦点共存验证</h1>
+  <div class="meta">Aetheris Web Runtime · 滚动策略测试页</div>
+
+  <a class="anchor" id="a-top" href="#section-1">跳到第一节</a>
+
+  <div id="content"></div>
+
+  <a class="anchor" id="a-bottom" href="#top">回到顶部</a>
+</div>
+
+<div id="readout">scrollY = <span id="sy">0</span></div>
+
+<script>
+(function () {
+  var paragraphs = [
+    "大屏阅读场景与桌面浏览器不同：用户与屏幕的距离通常在两到三米，方向键与遥控器是唯一可靠的输入设备。",
+    "因此网页运行环境必须同时满足两件事：既能用方向键在可交互元素之间精确移动焦点，也能在纯粹的阅读区域平滑滚动。",
+    "本页面用来验证后一种能力：页面主体由大量文本组成，可聚焦元素稀疏地分布在不同段落之间。",
+    "当某个方向上不存在合理的焦点目标时，运行时应当滚动当前滚动容器，而不是把焦点甩到无关的链接上。",
+    "长按方向键时滚动速度逐渐加快，但存在明确上限，避免一次长按直接冲到页面底部。",
+    "摇杆与方向键使用不同的速度策略：方向键是离散步进，摇杆则按推力大小连续推进。",
+    "页面与内部滚动容器不允许同时滚动，否则用户会同时失去两种定位参照。",
+    "焦点移动触发的自动滚动必须保证目标可见，并且不要打断用户当前的阅读位置。"
+  ];
+
+  var html = "";
+  for (var i = 1; i <= 14; ++i) {
+    html += "<h2 id='section-" + i + "' style='font-size:26px;margin:56px 0 16px;color:#F6F1E8;font-family:system-ui,sans-serif'>第 " + i + " 节</h2>";
+    for (var j = 0; j < paragraphs.length; ++j) {
+      html += "<p>" + paragraphs[(i + j) % paragraphs.length] + "</p>";
+    }
+    if (i % 4 === 0) {
+      html += "<a class='anchor' id='anchor-" + i + "' href='#section-" + i + "'>本节锚点 " + i + "</a>";
+    }
+  }
+  document.getElementById('content').innerHTML = html;
+
+  var sy = document.getElementById('sy');
+  window.addEventListener('scroll', function () {
+    sy.textContent = Math.round(window.scrollY);
+  }, { passive: true });
+
+  document.addEventListener('focusin', function (e) {
+    if (e.target && e.target.id)
+      console.log("[FIXTURE] focus=" + e.target.id + " scrollY=" + Math.round(window.scrollY));
+  });
+})();
+</script>
+</body>
+</html>

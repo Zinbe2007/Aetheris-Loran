@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Aetheris Web 测试 · 登录表单</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0F0E0C; color: #F6F1E8;
+         font-family: system-ui, "Noto Sans SC", sans-serif;
+         display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+  .card { width: 560px; padding: 44px; border-radius: 22px; background: #1B1917;
+          border: 1px solid #35302A; }
+  h1 { margin: 0 0 6px; font-size: 30px; }
+  p.sub { margin: 0 0 30px; color: #9C938580; color: #9C9385; font-size: 17px; }
+  label { display: block; margin: 20px 0 8px; font-size: 16px; color: #C9BFB1; }
+  input { width: 100%; box-sizing: border-box; height: 58px; border-radius: 12px;
+          border: 2px solid #3E3940; background: #14120F; color: #F6F1E8;
+          font-size: 20px; padding: 0 16px; }
+  input:focus { outline: none; border-color: #B47B55; }
+  .row { display: flex; gap: 16px; margin-top: 22px; }
+  button { flex: 1; height: 62px; border-radius: 12px; font-size: 20px;
+           border: 2px solid #4A423A; background: #24201C; color: #F6F1E8; }
+  button.primary { background: #A9714F; border-color: #A9714F; color: #1A1512; font-weight: 600; }
+  button:focus { outline: none; border-color: #D2B49A; }
+  #result { margin-top: 24px; color: #8FB08A; font-size: 18px; min-height: 26px; }
+  #trace { margin-top: 10px; color: #7E7568; font-size: 14px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <h1>登录 Aetheris</h1>
+    <p class="sub">用于验证输入框焦点、系统输入法与表单提交</p>
+
+    <form id="login-form" autocomplete="off">
+      <label for="username">账号</label>
+      <input id="username" name="username" type="text" placeholder="请输入账号" autofocus>
+
+      <label for="password">密码</label>
+      <input id="password" name="password" type="password" placeholder="请输入密码">
+
+      <div class="row">
+        <button type="submit" id="submit" class="primary">登录</button>
+        <button type="button" id="cancel">取消</button>
+      </div>
+    </form>
+
+    <div id="result"></div>
+    <div id="trace"></div>
+  </main>
+
+<script>
+(function () {
+  var trace = document.getElementById('trace');
+  var result = document.getElementById('result');
+
+  function traceLine(text) {
+    trace.textContent = text + "\n" + trace.textContent.split("\n").slice(0, 6).join("\n");
+  }
+
+  ['username', 'password'].forEach(function (id) {
+    var el = document.getElementById(id);
+    el.addEventListener('input', function () {
+      // 仅供自动化测试断言长度，页面自身从不向外部暴露具体内容。
+      console.log("[FIXTURE] input id=" + id + " len=" + el.value.length);
+      traceLine(id + " 长度 = " + el.value.length);
+    });
+    el.addEventListener('focus', function () {
+      console.log("[FIXTURE] focus=" + id);
+    });
+  });
+
+  document.getElementById('login-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var u = document.getElementById('username').value;
+    var p = document.getElementById('password').value;
+    result.textContent = "已提交：账号长度 " + u.length + "，密码长度 " + p.length;
+    console.log("[FIXTURE] submit user_len=" + u.length + " pass_len=" + p.length);
+  });
+
+  document.getElementById('cancel').addEventListener('click', function () {
+    console.log("[FIXTURE] click=cancel");
+    result.textContent = "已取消";
+  });
+})();
+</script>
+</body>
+</html>

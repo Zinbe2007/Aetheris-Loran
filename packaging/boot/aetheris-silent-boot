@@ -1,0 +1,1887 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Aetheris Reversible Silent Boot Manager
+# =============================================================================
+# Manages reversible silent boot configuration for Arch Linux installs:
+#   - Bootloader adaptation: systemd-boot (Type #1 entries & UKI) / GRUB
+#   - Kernel cmdline parameters (idempotent merge & diff-merge restore)
+#   - Plymouth theme takeover (aetheris -> fallback bgrt -> spinner)
+#   - mkinitcpio HOOKS injection/removal (after systemd or base udev)
+#   - Immutable first-time backup in /var/lib/aetheris/boot-backup/
+#   - Full transactional rollback on grub-mkconfig / mkinitcpio -P failure
+#
+# Subcommands:
+#   apply     Apply silent boot (idempotent; preserves original backup)
+#   restore   Restore original boot config (diff-merge safe)
+#   verify    Verify restored state or backup integrity
+#   status    Display current silent boot and backup status
+#
+# Testing environment overrides (unused in production):
+#   AETHERIS_BOOT_ROOT             Root filesystem prefix (default: /)
+#   AETHERIS_BACKUP_DIR            Backup directory (default: <root>/var/lib/aetheris/boot-backup)
+#   AETHERIS_GRUB_MKCONFIG_CMD     Override grub-mkconfig executable
+#   AETHERIS_MKINITCPIO_CMD        Override mkinitcpio executable
+#   AETHERIS_PLYMOUTH_SET_THEME_CMD Override plymouth-set-default-theme executable
+#   AETHERIS_BOOTCTL_CMD           Override bootctl executable
+# =============================================================================
+set -euo pipefail
+
+readonly VERSION="1.0.0"
+readonly SILENT_PARAMS=(
+    "quiet"
+    "splash"
+    "loglevel=3"
+    "rd.systemd.show_status=auto"
+    "rd.udev.log_level=3"
+    "vt.global_cursor_default=0"
+)
+
+BOOT_ROOT="${AETHERIS_BOOT_ROOT:-/}"
+# Normalize BOOT_ROOT: strip trailing slash unless it is exactly "/"
+if [ "$BOOT_ROOT" != "/" ]; then
+    BOOT_ROOT="${BOOT_ROOT%/}"
+fi
+
+rpath() {
+    local rel="$1"
+    if [ "$BOOT_ROOT" = "/" ]; then
+        printf '%s' "$rel"
+    else
+        printf '%s%s' "$BOOT_ROOT" "$rel"
+    fi
+}
+
+BACKUP_DIR="${AETHERIS_BACKUP_DIR:-$(rpath /var/lib/aetheris/boot-backup)}"
+FILES_DIR="${BACKUP_DIR}/files"
+MANIFEST_FILE="${BACKUP_DIR}/applied.manifest"
+META_FILE="${BACKUP_DIR}/metadata.env"
+MARKER_FILE="${BACKUP_DIR}/backup.complete"
+SHA_FILE="${BACKUP_DIR}/sha256sums.txt"
+
+CMD_GRUB_MKCONFIG="${AETHERIS_GRUB_MKCONFIG_CMD:-grub-mkconfig}"
+CMD_MKINITCPIO="${AETHERIS_MKINITCPIO_CMD:-mkinitcpio}"
+CMD_PLYMOUTH_THEME="${AETHERIS_PLYMOUTH_SET_THEME_CMD:-plymouth-set-default-theme}"
+CMD_BOOTCTL="${AETHERIS_BOOTCTL_CMD:-bootctl}"
+
+log_info()  { printf '[aetheris-silent-boot] [INFO] %s\n' "$*"; }
+log_ok()    { printf '[aetheris-silent-boot] [OK] %s\n' "$*"; }
+log_warn()  { printf '[aetheris-silent-boot] [WARN] %s\n' "$*" >&2; }
+log_error() { printf '[aetheris-silent-boot] [ERROR] %s\n' "$*" >&2; }
+
+cmd_exists() {
+    local cmd="$1"
+    if [[ "$cmd" == */* ]]; then
+        [ -x "$cmd" ]
+    else
+        command -v "$cmd" >/dev/null 2>&1
+    fi
+}
+
+# Safe KEY=VALUE reader (never evals or sources)
+kv_get() {
+    local file="$1" key="$2"
+    [ -f "$file" ] || return 0
+    awk -v k="$key" '
+        BEGIN { pfx = k "="; len = length(pfx) }
+        substr($0, 1, len) == pfx { val = substr($0, len + 1) }
+        END { print val }
+    ' "$file"
+}
+
+kv_set() {
+    local file="$1" key="$2" val="$3"
+    local tmp
+    tmp="$(mktemp)"
+    mkdir -p "$(dirname "$file")"
+    if [ -f "$file" ]; then
+        awk -v k="$key" -v v="$val" '
+            BEGIN { pfx = k "="; len = length(pfx); found = 0 }
+            substr($0, 1, len) == pfx {
+                if (!found) { print pfx v; found = 1 }
+                next
+            }
+            { print }
+            END { if (!found) print pfx v }
+        ' "$file" > "$tmp"
+    else
+        printf '%s=%s\n' "$key" "$val" > "$tmp"
+    fi
+    mv -f "$tmp" "$file"
+    chmod 0600 "$file"
+}
+
+# Atomic file write preserving permissions when target exists
+write_atomic() {
+    local target="$1" content_file="$2"
+    local dir tmp mode=""
+    dir="$(dirname "$target")"
+    mkdir -p "$dir"
+    if [ -f "$target" ]; then
+        mode="$(stat -c '%a' "$target" 2>/dev/null || true)"
+    fi
+    tmp="$(mktemp "${dir}/.aetheris-tmp.XXXXXX")"
+    cp -f "$content_file" "$tmp"
+    if [ -n "$mode" ]; then
+        chmod "$mode" "$tmp" 2>/dev/null || true
+    else
+        chmod 0644 "$tmp" 2>/dev/null || true
+    fi
+    mv -f "$tmp" "$target"
+}
+
+# =============================================================================
+# Transaction Rollback Snapshot (per invocation)
+# =============================================================================
+TX_DIR=""
+TX_TRACKED=()
+TX_PREV_THEME=""
+TX_THEME_CHANGED=0
+TX_GRUB_RAN=0
+TX_GRUB_CFG_TARGET=""
+TX_BACKUP_CREATED_THIS_RUN=0
+
+tx_init() {
+    TX_DIR="$(mktemp -d "${TMPDIR:-/tmp}/aetheris-boot-tx.XXXXXX")"
+    TX_TRACKED=()
+    TX_PREV_THEME=""
+    TX_THEME_CHANGED=0
+    TX_GRUB_RAN=0
+    TX_GRUB_CFG_TARGET=""
+    TX_BACKUP_CREATED_THIS_RUN=0
+}
+
+tx_cleanup() {
+    if [ -n "$TX_DIR" ] && [ -d "$TX_DIR" ]; then
+        rm -rf "$TX_DIR"
+    fi
+    TX_DIR=""
+}
+
+tx_track_file() {
+    local abs_path="$1"
+    local item
+    for item in "${TX_TRACKED[@]:-}"; do
+        [ "$item" = "$abs_path" ] && return 0
+    done
+    local idx="${#TX_TRACKED[@]}"
+    TX_TRACKED+=("$abs_path")
+    if [ -f "$abs_path" ]; then
+        cp -a "$abs_path" "${TX_DIR}/file.${idx}"
+        printf 'EXISTS\n' > "${TX_DIR}/meta.${idx}"
+    else
+        printf 'ABSENT\n' > "${TX_DIR}/meta.${idx}"
+    fi
+}
+
+tx_rollback() {
+    local reason="${1:-操作失败}"
+    log_error "${reason}，正在立即从事务快照回滚..."
+    local i path state
+    for (( i=${#TX_TRACKED[@]}-1; i>=0; i-- )); do
+        path="${TX_TRACKED[$i]}"
+        state="$(cat "${TX_DIR}/meta.${i}" 2>/dev/null || printf 'ABSENT')"
+        if [ "$state" = "EXISTS" ] && [ -f "${TX_DIR}/file.${i}" ]; then
+            mkdir -p "$(dirname "$path")"
+            cp -a "${TX_DIR}/file.${i}" "$path"
+            log_warn "已回滚文件: $path"
+        elif [ "$state" = "ABSENT" ] && [ -f "$path" ]; then
+            rm -f "$path"
+            log_warn "已移除本次新建文件: $path"
+        fi
+    done
+
+    if [ "$TX_THEME_CHANGED" -eq 1 ] && cmd_exists "$CMD_PLYMOUTH_THEME"; then
+        if [ -n "$TX_PREV_THEME" ] && [ "$TX_PREV_THEME" != "__UNSET__" ]; then
+            "$CMD_PLYMOUTH_THEME" "$TX_PREV_THEME" >/dev/null 2>&1 || true
+            log_warn "已回滚 Plymouth 主题为: $TX_PREV_THEME"
+        fi
+    fi
+
+    if [ "$TX_GRUB_RAN" -eq 1 ] && [ -n "$TX_GRUB_CFG_TARGET" ] && cmd_exists "$CMD_GRUB_MKCONFIG"; then
+        log_warn "正在重新生成回滚后的 GRUB 配置..."
+        "$CMD_GRUB_MKCONFIG" -o "$TX_GRUB_CFG_TARGET" >/dev/null 2>&1 || true
+    fi
+
+    if [ "$TX_BACKUP_CREATED_THIS_RUN" -eq 1 ] && [ -d "$BACKUP_DIR" ]; then
+        rm -rf "$BACKUP_DIR"
+        log_warn "已清理本次未提交的备份目录: $BACKUP_DIR"
+    fi
+
+    log_error "回滚完成，原系统引导配置已恢复。"
+}
+
+# =============================================================================
+# Original Backup Management (immutable once backup.complete exists)
+# =============================================================================
+backup_is_valid() {
+    [ -f "$MARKER_FILE" ] && [ -f "$META_FILE" ] && [ -f "$SHA_FILE" ] && [ -d "$FILES_DIR" ]
+}
+
+backup_verify_checksums() {
+    [ -f "$SHA_FILE" ] || return 1
+    if [ ! -s "$SHA_FILE" ]; then
+        return 0
+    fi
+    (cd "$BACKUP_DIR" && sha256sum -c "$SHA_FILE" >/dev/null 2>&1)
+}
+
+backup_save_file() {
+    local real_path="$1"
+    local rel_path="$2"
+    [ -f "$real_path" ] || return 0
+    local dst="${FILES_DIR}/${rel_path#/}"
+    mkdir -p "$(dirname "$dst")"
+    cp -a "$real_path" "$dst"
+}
+
+backup_commit_checksums() {
+    local tmp
+    tmp="$(mktemp)"
+    (
+        cd "$BACKUP_DIR"
+        if [ -d files ]; then
+            find files -type f | LC_ALL=C sort | while IFS= read -r f; do
+                sha256sum "$f"
+            done
+        fi
+    ) > "$tmp"
+    mv -f "$tmp" "$SHA_FILE"
+    chmod 0600 "$SHA_FILE"
+}
+
+# =============================================================================
+# Bootloader Detection
+# =============================================================================
+DETECTED_BOOTLOADER="unknown"
+DETECTED_ESP=""
+
+detect_esp() {
+    local cand
+    for cand in /boot /efi /boot/efi; do
+        if [ -f "$(rpath "${cand}/loader/loader.conf")" ]; then
+            DETECTED_ESP="$cand"
+            return 0
+        fi
+    done
+    DETECTED_ESP="/boot"
+    return 1
+}
+
+detect_bootloader() {
+    local has_sdboot=0 has_grub=0
+    if detect_esp; then
+        has_sdboot=1
+    fi
+    if [ -f "$(rpath /etc/default/grub)" ]; then
+        has_grub=1
+    fi
+
+    # If both exist on a live host, consult bootctl status
+    if [ "$has_sdboot" -eq 1 ] && [ "$has_grub" -eq 1 ]; then
+        if [ "$BOOT_ROOT" = "/" ] && cmd_exists "$CMD_BOOTCTL"; then
+            local status_out
+            status_out="$("$CMD_BOOTCTL" status 2>/dev/null || true)"
+            if printf '%s' "$status_out" | grep -qi 'Product: systemd-boot'; then
+                DETECTED_BOOTLOADER="systemd-boot"
+                return 0
+            fi
+            if printf '%s' "$status_out" | grep -qi 'Product: GRUB'; then
+                DETECTED_BOOTLOADER="grub"
+                return 0
+            fi
+        fi
+        # Prefer systemd-boot if it has active entries or UKI images
+        if compgen -G "$(rpath "${DETECTED_ESP}/loader/entries/*.conf")" >/dev/null 2>&1 \
+            || compgen -G "$(rpath "${DETECTED_ESP}/EFI/Linux/*.efi")" >/dev/null 2>&1; then
+            DETECTED_BOOTLOADER="systemd-boot"
+        else
+            DETECTED_BOOTLOADER="grub"
+        fi
+        return 0
+    fi
+
+    if [ "$has_sdboot" -eq 1 ]; then
+        DETECTED_BOOTLOADER="systemd-boot"
+    elif [ "$has_grub" -eq 1 ]; then
+        DETECTED_BOOTLOADER="grub"
+    else
+        DETECTED_BOOTLOADER="unknown"
+    fi
+}
+
+# =============================================================================
+# Kernel Command-line Token Merge / Diff-Merge Unmerge
+# =============================================================================
+# Outputs via globals: MERGED_LINE, MERGED_ADDED, MERGED_REPLACED, MERGED_CHANGED
+merge_cmdline_params() {
+    local input="$1"
+    local -a tokens=()
+    local -a added=()
+    local -a replaced=()
+    local changed=0
+
+    # Split input on whitespace into array (safe: no globbing)
+    set -f
+    read -r -a tokens <<< "$input" || true
+    set +f
+
+    local p key val found idx existing ek
+    for p in "${SILENT_PARAMS[@]}"; do
+        if [[ "$p" == *=* ]]; then
+            key="${p%%=*}"
+            val="${p#*=}"
+            found=-1
+            for idx in "${!tokens[@]}"; do
+                existing="${tokens[$idx]}"
+                if [ "$existing" = "$p" ]; then
+                    found=999999
+                    break
+                fi
+                if [[ "$existing" == "${key}="* ]]; then
+                    found="$idx"
+                fi
+            done
+            if [ "$found" -eq 999999 ]; then
+                continue
+            elif [ "$found" -ge 0 ]; then
+                ek="${tokens[$found]}"
+                tokens[$found]="$p"
+                replaced+=("${ek}=>${p}")
+                changed=1
+            else
+                tokens+=("$p")
+                added+=("$p")
+                changed=1
+            fi
+        else
+            found=0
+            for existing in "${tokens[@]:-}"; do
+                if [ "$existing" = "$p" ]; then
+                    found=1
+                    break
+                fi
+            done
+            if [ "$found" -eq 0 ]; then
+                tokens+=("$p")
+                added+=("$p")
+                changed=1
+            fi
+        fi
+    done
+
+    MERGED_LINE="${tokens[*]:-}"
+    MERGED_ADDED="${added[*]:-}"
+    MERGED_REPLACED="${replaced[*]:-}"
+    MERGED_CHANGED="$changed"
+}
+
+# Unmerge: removes only tokens Aetheris added, restores replaced tokens if unchanged by user.
+# Outputs via globals: UNMERGED_LINE, UNMERGED_CHANGED
+unmerge_cmdline_params() {
+    local input="$1" added_str="$2" replaced_str="$3"
+    local -a tokens=() added_arr=() replaced_arr=() out=()
+    local changed=0
+
+    set -f
+    read -r -a tokens <<< "$input" || true
+    read -r -a added_arr <<< "$added_str" || true
+    read -r -a replaced_arr <<< "$replaced_str" || true
+    set +f
+
+    local tok a removed pair old_tok new_tok replaced_hit
+    for tok in "${tokens[@]:-}"; do
+        [ -z "$tok" ] && continue
+        removed=0
+        for a in "${added_arr[@]:-}"; do
+            [ -z "$a" ] && continue
+            if [ "$tok" = "$a" ]; then
+                removed=1
+                changed=1
+                break
+            fi
+        done
+        if [ "$removed" -eq 1 ]; then
+            continue
+        fi
+
+        replaced_hit=0
+        for pair in "${replaced_arr[@]:-}"; do
+            [ -z "$pair" ] && continue
+            old_tok="${pair%%=>*}"
+            new_tok="${pair#*=>}"
+            if [ "$tok" = "$new_tok" ]; then
+                out+=("$old_tok")
+                replaced_hit=1
+                changed=1
+                break
+            fi
+        done
+        if [ "$replaced_hit" -eq 0 ]; then
+            out+=("$tok")
+        fi
+    done
+
+    UNMERGED_LINE="${out[*]:-}"
+    UNMERGED_CHANGED="$changed"
+}
+
+# =============================================================================
+# systemd-boot loader.conf Helpers
+# =============================================================================
+loader_conf_get_raw_line() {
+    local file="$1" key="$2"
+    awk -v k="$key" '
+        $0 ~ "^[[:space:]]*" k "([[:space:]]|$)" { print; exit }
+    ' "$file"
+}
+
+loader_conf_set_key() {
+    local file="$1" key="$2" val="$3"
+    local tmp
+    tmp="$(mktemp)"
+    awk -v k="$key" -v v="$val" '
+        BEGIN { done = 0 }
+        $0 ~ "^[[:space:]]*" k "([[:space:]]|$)" {
+            if (!done) { print k " " v; done = 1 }
+            next
+        }
+        $0 ~ "^[[:space:]]*#[[:space:]]*" k "([[:space:]]|$)" {
+            if (!done) { print k " " v; done = 1 }
+            next
+        }
+        { print }
+        END {
+            if (!done) print k " " v
+        }
+    ' "$file" > "$tmp"
+    if ! cmp -s "$file" "$tmp"; then
+        write_atomic "$file" "$tmp"
+        rm -f "$tmp"
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+loader_conf_restore_key() {
+    local file="$1" key="$2" applied_val="$3" orig_line="$4" orig_commented="$5" orig_existed="$6"
+    [ -f "$file" ] || return 0
+    local current_val
+    current_val="$(awk -v k="$key" '$0 ~ "^[[:space:]]*" k "[[:space:]]" { sub("^[[:space:]]*" k "[[:space:]]+", ""); print; exit }' "$file")"
+    # Only revert if user has not manually changed it to a different value
+    if [ "$current_val" != "$applied_val" ]; then
+        log_info "loader.conf 中 ${key} 已被用户修改为 '${current_val}'，保留用户值。"
+        return 0
+    fi
+    local tmp
+    tmp="$(mktemp)"
+    awk -v k="$key" -v orig="$orig_line" -v existed="$orig_existed" -v commented="$orig_commented" '
+        BEGIN { done = 0 }
+        $0 ~ "^[[:space:]]*" k "([[:space:]]|$)" {
+            if (!done) {
+                if (existed == "1") {
+                    print orig
+                } else if (commented == "1") {
+                    print orig
+                }
+                done = 1
+            }
+            next
+        }
+        { print }
+    ' "$file" > "$tmp"
+    write_atomic "$file" "$tmp"
+    rm -f "$tmp"
+}
+
+# =============================================================================
+# GRUB /etc/default/grub Helpers
+# =============================================================================
+grub_get_raw_line() {
+    local file="$1" key="$2"
+    awk -v k="$key" '
+        index($0, k "=") == 1 { print; exit }
+    ' "$file"
+}
+
+grub_get_commented_line() {
+    local file="$1" key="$2"
+    awk -v k="$key" '
+        $0 ~ "^#[[:space:]]*" k "=" { print; exit }
+    ' "$file"
+}
+
+grub_set_var() {
+    local file="$1" key="$2" val="$3"
+    local tmp
+    tmp="$(mktemp)"
+    awk -v k="$key" -v v="$val" '
+        BEGIN { done = 0 }
+        index($0, k "=") == 1 {
+            if (!done) { print k "=" v; done = 1 }
+            next
+        }
+        $0 ~ "^#[[:space:]]*" k "=" {
+            if (!done) { print k "=" v; done = 1 }
+            next
+        }
+        { print }
+        END {
+            if (!done) print k "=" v
+        }
+    ' "$file" > "$tmp"
+    if ! cmp -s "$file" "$tmp"; then
+        write_atomic "$file" "$tmp"
+        rm -f "$tmp"
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+grub_restore_var() {
+    local file="$1" key="$2" applied_val="$3" orig_line="$4" orig_existed="$5" orig_commented="$6"
+    [ -f "$file" ] || return 0
+    local current_line
+    current_line="$(grub_get_raw_line "$file" "$key")"
+    if [ "$current_line" != "${key}=${applied_val}" ]; then
+        if [ -n "$current_line" ]; then
+            log_info "/etc/default/grub 中 ${key} 已被用户修改（${current_line}），保留用户值。"
+        fi
+        return 0
+    fi
+    local tmp
+    tmp="$(mktemp)"
+    awk -v k="$key" -v orig="$orig_line" -v existed="$orig_existed" -v commented="$orig_commented" '
+        BEGIN { done = 0 }
+        index($0, k "=") == 1 {
+            if (!done) {
+                if (existed == "1" || commented == "1") {
+                    print orig
+                }
+                done = 1
+            }
+            next
+        }
+        { print }
+    ' "$file" > "$tmp"
+    write_atomic "$file" "$tmp"
+    rm -f "$tmp"
+}
+
+# Parse GRUB_CMDLINE_LINUX_DEFAULT value and quote char
+grub_extract_cmdline() {
+    local raw_line="$1"
+    GRUB_CMD_QUOTE='"'
+    GRUB_CMD_VALUE=""
+    [ -n "$raw_line" ] || return 0
+    local rhs="${raw_line#*=}"
+    if [[ "$rhs" == \"*\" ]]; then
+        GRUB_CMD_QUOTE='"'
+        GRUB_CMD_VALUE="${rhs#\"}"
+        GRUB_CMD_VALUE="${GRUB_CMD_VALUE%\"}"
+    elif [[ "$rhs" == \'*\' ]]; then
+        GRUB_CMD_QUOTE="'"
+        GRUB_CMD_VALUE="${rhs#\'}"
+        GRUB_CMD_VALUE="${GRUB_CMD_VALUE%\'}"
+    else
+        GRUB_CMD_QUOTE='"'
+        GRUB_CMD_VALUE="$rhs"
+    fi
+}
+
+# =============================================================================
+# mkinitcpio.conf HOOKS Manipulation (single-line & multi-line safe)
+# =============================================================================
+# Extract active HOOKS tokens from /etc/mkinitcpio.conf
+mkinitcpio_get_hooks() {
+    local file="$1"
+    [ -f "$file" ] || return 0
+    awk '
+        BEGIN { in_hooks = 0; buf = "" }
+        /^[[:space:]]*#/ { next }
+        !in_hooks && /^[[:space:]]*HOOKS=\(/ {
+            line = $0
+            sub(/^[[:space:]]*HOOKS=\(/, "", line)
+            if (index(line, ")") > 0) {
+                sub(/\).*/, "", line)
+                print line
+                exit
+            } else {
+                buf = line
+                in_hooks = 1
+            }
+            next
+        }
+        in_hooks {
+            line = $0
+            sub(/#.*/, "", line)
+            if (index(line, ")") > 0) {
+                sub(/\).*/, "", line)
+                buf = buf " " line
+                print buf
+                exit
+            } else {
+                buf = buf " " line
+            }
+        }
+    ' "$file" | xargs 2>/dev/null || true
+}
+
+# Replace active HOOKS=(...) declaration with a new token list
+mkinitcpio_set_hooks() {
+    local file="$1" new_hooks="$2"
+    local tmp
+    tmp="$(mktemp)"
+    awk -v hooks="$new_hooks" '
+        BEGIN { in_hooks = 0; replaced = 0 }
+        /^[[:space:]]*#/ { print; next }
+        !in_hooks && !replaced && /^[[:space:]]*HOOKS=\(/ {
+            if (index($0, ")") > 0) {
+                sub(/^[[:space:]]*HOOKS=\([^)]*\)/, "HOOKS=(" hooks ")")
+                print
+                replaced = 1
+            } else {
+                in_hooks = 1
+            }
+            next
+        }
+        in_hooks {
+            if (index($0, ")") > 0) {
+                print "HOOKS=(" hooks ")"
+                in_hooks = 0
+                replaced = 1
+            }
+            next
+        }
+        { print }
+        END {
+            if (!replaced) print "HOOKS=(" hooks ")"
+        }
+    ' "$file" > "$tmp"
+    if ! cmp -s "$file" "$tmp"; then
+        write_atomic "$file" "$tmp"
+        rm -f "$tmp"
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+# Compute HOOKS with plymouth inserted after systemd/udev/base (no duplicates)
+# Sets: NEW_HOOKS, HOOK_ADDED (0|1)
+hooks_insert_plymouth() {
+    local cur="$1"
+    local -a arr=() out=()
+    set -f
+    read -r -a arr <<< "$cur" || true
+    set +f
+
+    local h
+    for h in "${arr[@]:-}"; do
+        if [ "$h" = "plymouth" ]; then
+            NEW_HOOKS="${arr[*]:-}"
+            HOOK_ADDED=0
+            return 0
+        fi
+    done
+
+    local anchor=""
+    for h in "${arr[@]:-}"; do
+        if [ "$h" = "systemd" ]; then
+            anchor="systemd"
+            break
+        fi
+    done
+    if [ -z "$anchor" ]; then
+        for h in "${arr[@]:-}"; do
+            if [ "$h" = "udev" ]; then
+                anchor="udev"
+                break
+            fi
+        done
+    fi
+    if [ -z "$anchor" ]; then
+        for h in "${arr[@]:-}"; do
+            if [ "$h" = "base" ]; then
+                anchor="base"
+                break
+            fi
+        done
+    fi
+
+    if [ -z "$anchor" ]; then
+        out=("plymouth")
+        for h in "${arr[@]:-}"; do
+            [ -z "$h" ] && continue
+            out+=("$h")
+        done
+    else
+        local inserted=0
+        for h in "${arr[@]:-}"; do
+            [ -z "$h" ] && continue
+            out+=("$h")
+            if [ "$inserted" -eq 0 ] && [ "$h" = "$anchor" ]; then
+                out+=("plymouth")
+                inserted=1
+            fi
+        done
+    fi
+
+    NEW_HOOKS="${out[*]:-}"
+    HOOK_ADDED=1
+}
+
+hooks_remove_plymouth() {
+    local cur="$1"
+    local -a arr=() out=()
+    set -f
+    read -r -a arr <<< "$cur" || true
+    set +f
+    local h
+    for h in "${arr[@]:-}"; do
+        [ -z "$h" ] && continue
+        [ "$h" = "plymouth" ] && continue
+        out+=("$h")
+    done
+    NEW_HOOKS="${out[*]:-}"
+}
+
+# =============================================================================
+# Plymouth Theme Helpers
+# =============================================================================
+plymouth_is_available() {
+    cmd_exists "$CMD_PLYMOUTH_THEME" || return 1
+    if [ -f "$(rpath /usr/lib/initcpio/install/plymouth)" ] \
+        || [ -f "$(rpath /usr/lib/initcpio/hooks/plymouth)" ] \
+        || [ -d "$(rpath /usr/share/plymouth/themes)" ]; then
+        return 0
+    fi
+    return 1
+}
+
+plymouth_get_current_theme() {
+    local theme=""
+    if cmd_exists "$CMD_PLYMOUTH_THEME"; then
+        theme="$("$CMD_PLYMOUTH_THEME" 2>/dev/null | head -n1 | tr -d '\r' || true)"
+    fi
+    if [ -z "$theme" ] && [ -f "$(rpath /etc/plymouth/plymouthd.conf)" ]; then
+        theme="$(awk -F= '/^[[:space:]]*Theme[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' "$(rpath /etc/plymouth/plymouthd.conf)")"
+    fi
+    printf '%s' "${theme:-__UNSET__}"
+}
+
+plymouth_pick_target_theme() {
+    local themes_dir
+    themes_dir="$(rpath /usr/share/plymouth/themes)"
+    if [ -f "${themes_dir}/aetheris/aetheris.plymouth" ]; then
+        printf 'aetheris'
+    elif [ -f "${themes_dir}/bgrt/bgrt.plymouth" ]; then
+        printf 'bgrt'
+    elif [ -f "${themes_dir}/spinner/spinner.plymouth" ]; then
+        printf 'spinner'
+    else
+        printf ''
+    fi
+}
+
+# Pure-Python stdlib uncompressed 24/32-bit BMP -> RGBA PNG converter (zero extra deps)
+bmp_to_png() {
+    local src_bmp="$1" dst_png="$2"
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$src_bmp" "$dst_png" <<'PY' && return 0
+import struct, sys, zlib
+
+src, dst = sys.argv[1], sys.argv[2]
+data = open(src, "rb").read()
+if len(data) < 54 or data[:2] != b"BM":
+    sys.exit(1)
+offset = struct.unpack_from("<I", data, 10)[0]
+width, height = struct.unpack_from("<ii", data, 18)
+bpp = struct.unpack_from("<H", data, 28)[0]
+compression = struct.unpack_from("<I", data, 30)[0]
+if compression not in (0, 3) or bpp not in (24, 32) or width <= 0 or height == 0:
+    sys.exit(1)
+top_down = height < 0
+h = abs(height)
+bytes_pp = bpp // 8
+stride = ((width * bytes_pp + 3) // 4) * 4
+
+rows = bytearray()
+for y in range(h):
+    sy = y if top_down else (h - 1 - y)
+    base = offset + sy * stride
+    if base + width * bytes_pp > len(data):
+        sys.exit(1)
+    rows.append(0)  # PNG filter type 0 (None)
+    for x in range(width):
+        px = base + x * bytes_pp
+        b, g, r = data[px], data[px + 1], data[px + 2]
+        a = data[px + 3] if bytes_pp == 4 else 255
+        rows.extend((r, g, b, a))
+
+def chunk(ctype, payload):
+    crc = zlib.crc32(ctype + payload) & 0xFFFFFFFF
+    return struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", crc)
+
+ihdr = struct.pack(">IIBBBBB", width, h, 8, 6, 0, 0, 0)
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b"")
+open(dst, "wb").write(png)
+PY
+    fi
+    if command -v magick >/dev/null 2>&1; then
+        magick "$src_bmp" "$dst_png" >/dev/null 2>&1 && return 0
+    fi
+    return 1
+}
+
+# Rule: On UEFI systems with a valid ACPI BGRT logo, show the motherboard logo
+# (matching Windows/UEFI seamless boot). Otherwise use the Aetheris vector icon.
+# Sets global: ACTIVE_LOGO_MODE, ACTIVE_LOGO_CHANGED (0|1)
+configure_plymouth_active_logo() {
+    local theme_dir fallback_png active_png bgrt_dir efi_dir tmp_png
+    theme_dir="$(rpath /usr/share/plymouth/themes/aetheris)"
+    fallback_png="${theme_dir}/logo.png"
+    active_png="${theme_dir}/active-logo.png"
+    bgrt_dir="${AETHERIS_BGRT_DIR:-$(rpath /sys/firmware/acpi/bgrt)}"
+    efi_dir="$(rpath /sys/firmware/efi)"
+    ACTIVE_LOGO_MODE="aetheris-vector"
+    ACTIVE_LOGO_CHANGED=0
+
+    [ -d "$theme_dir" ] || return 0
+    tmp_png="$(mktemp "${TMPDIR:-/tmp}/aetheris-active-logo.XXXXXX.png")"
+
+    local use_bgrt=0
+    if [ "${AETHERIS_FORCE_EFI:-0}" = "1" ] || [ -d "$efi_dir" ]; then
+        if [ -f "${bgrt_dir}/status" ] && [ -s "${bgrt_dir}/image" ]; then
+            local bgrt_status
+            bgrt_status="$(tr -d '[:space:]' < "${bgrt_dir}/status" 2>/dev/null || printf '0')"
+            if [ "$bgrt_status" = "1" ]; then
+                if bmp_to_png "${bgrt_dir}/image" "$tmp_png"; then
+                    use_bgrt=1
+                    ACTIVE_LOGO_MODE="uefi-bgrt"
+                else
+                    log_warn "UEFI BGRT 图像转换失败，回退使用 Aetheris 矢量图标。"
+                fi
+            fi
+        fi
+    fi
+
+    if [ "$use_bgrt" -eq 0 ]; then
+        if [ -f "$fallback_png" ]; then
+            cp -f "$fallback_png" "$tmp_png"
+            ACTIVE_LOGO_MODE="aetheris-vector"
+        else
+            rm -f "$tmp_png"
+            return 0
+        fi
+    fi
+
+    if [ ! -f "$active_png" ] || ! cmp -s "$tmp_png" "$active_png"; then
+        tx_track_file "$active_png"
+        cp -f "$tmp_png" "$active_png"
+        chmod 0644 "$active_png"
+        ACTIVE_LOGO_CHANGED=1
+    fi
+    rm -f "$tmp_png"
+}
+
+# Strip --splash <path> from /etc/mkinitcpio.d/*.preset so systemd-stub does not
+# flash the Arch Linux logo between the UEFI motherboard logo and Plymouth.
+# Sets global: PRESET_CHANGED (0|1), STRIPPED_PRESET_LIST
+strip_uki_preset_splashes() {
+    local is_first="$1"
+    local preset_dir pf base rel tmp
+    preset_dir="$(rpath /etc/mkinitcpio.d)"
+    PRESET_CHANGED=0
+    STRIPPED_PRESET_LIST=""
+    [ -d "$preset_dir" ] || return 0
+
+    local -a modified=()
+    while IFS= read -r pf; do
+        [ -f "$pf" ] || continue
+        grep -Eq '^[[:space:]]*[^#].*--splash([[:space:]]|=)' "$pf" || continue
+        base="$(basename "$pf")"
+        rel="/etc/mkinitcpio.d/${base}"
+        if [ ! -f "${FILES_DIR}${rel}" ]; then
+            backup_save_file "$pf" "$rel"
+        fi
+        tmp="$(mktemp)"
+        awk '
+            /^[[:space:]]*#/ { print; next }
+            /--splash/ {
+                line = $0
+                gsub(/--splash[[:space:]]+[^"'"'"'[:space:]]+/, "", line)
+                gsub(/--splash=[^"'"'"'[:space:]]+/, "", line)
+                gsub(/[[:space:]]{2,}/, " ", line)
+                gsub(/="[[:space:]]+/, "=\"", line)
+                gsub(/[[:space:]]+"/, "\"", line)
+                # Comment out now-empty *_options="" lines cleanly
+                if (line ~ /^[[:space:]]*[a-zA-Z0-9_]+_options=""[[:space:]]*$/) {
+                    print "#" line
+                } else {
+                    print line
+                }
+                next
+            }
+            { print }
+        ' "$pf" > "$tmp"
+        if ! cmp -s "$pf" "$tmp"; then
+            tx_track_file "$pf"
+            write_atomic "$pf" "$tmp"
+            PRESET_CHANGED=1
+        fi
+        rm -f "$tmp"
+        modified+=("$base")
+    done < <(find "$preset_dir" -maxdepth 1 -type f -name '*.preset' | LC_ALL=C sort)
+
+    if [ "${#modified[@]}" -gt 0 ]; then
+        STRIPPED_PRESET_LIST="${modified[*]}"
+        if [ "$is_first" -eq 1 ] || [ -z "$(kv_get "$MANIFEST_FILE" "STRIPPED_PRESETS")" ]; then
+            kv_set "$MANIFEST_FILE" "STRIPPED_PRESETS" "$STRIPPED_PRESET_LIST"
+            if [ "$is_first" -eq 0 ]; then
+                backup_commit_checksums
+            fi
+        fi
+    fi
+}
+
+# =============================================================================
+# Subcommand: apply
+# =============================================================================
+do_apply() {
+    tx_init
+    trap 'tx_cleanup' EXIT
+
+    detect_bootloader
+    log_info "检测到引导器: ${DETECTED_BOOTLOADER} (ESP: ${DETECTED_ESP})"
+
+    local is_first_backup=0
+    if backup_is_valid; then
+        log_info "检测到已有完整原始备份 (${BACKUP_DIR})，跳过覆盖，执行幂等校验与升级。"
+        if ! backup_verify_checksums; then
+            log_warn "原始备份校验和不一致，请检查 ${SHA_FILE}；为防覆盖仍保留现有备份。"
+        fi
+    else
+        is_first_backup=1
+        TX_BACKUP_CREATED_THIS_RUN=1
+        if [ -d "$BACKUP_DIR" ]; then
+            log_warn "清理未完成的旧备份目录: ${BACKUP_DIR}"
+            rm -rf "$BACKUP_DIR"
+        fi
+        mkdir -p "$FILES_DIR"
+        chmod 0700 "$BACKUP_DIR" "$FILES_DIR"
+        log_info "首次启用静默启动，正在创建原始配置备份: ${BACKUP_DIR}"
+    fi
+
+    local need_grub_mkconfig=0
+    local need_mkinitcpio=0
+    local summary_bootloader="skipped (unknown bootloader)"
+    local summary_cmdline="skipped"
+    local summary_plymouth="skipped (not installed)"
+    local summary_hooks="unchanged"
+
+    # Helper to persist backup metadata only on first run
+    local loader_conf grub_cfg default_grub mkinitcpio_conf plymouth_conf
+    default_grub="$(rpath /etc/default/grub)"
+    grub_cfg="$(rpath /boot/grub/grub.cfg)"
+    mkinitcpio_conf="$(rpath /etc/mkinitcpio.conf)"
+    plymouth_conf="$(rpath /etc/plymouth/plymouthd.conf)"
+
+    if [ "$is_first_backup" -eq 1 ]; then
+        kv_set "$META_FILE" "VERSION" "$VERSION"
+        kv_set "$META_FILE" "TIMESTAMP" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+        kv_set "$META_FILE" "BOOTLOADER" "$DETECTED_BOOTLOADER"
+        kv_set "$META_FILE" "ESP" "$DETECTED_ESP"
+    fi
+
+    # -------------------------------------------------------------------------
+    # Step 1: Bootloader & Kernel cmdline
+    # -------------------------------------------------------------------------
+    if [ "$DETECTED_BOOTLOADER" = "systemd-boot" ]; then
+        loader_conf="$(rpath "${DETECTED_ESP}/loader/loader.conf")"
+        if [ "$is_first_backup" -eq 1 ]; then
+            backup_save_file "$loader_conf" "${DETECTED_ESP}/loader/loader.conf"
+            local orig_to orig_to_c orig_cm orig_cm_c
+            orig_to="$(loader_conf_get_raw_line "$loader_conf" "timeout")"
+            orig_to_c="$(awk '$0 ~ "^[[:space:]]*#[[:space:]]*timeout([[:space:]]|$)" { print; exit }' "$loader_conf")"
+            orig_cm="$(loader_conf_get_raw_line "$loader_conf" "console-mode")"
+            orig_cm_c="$(awk '$0 ~ "^[[:space:]]*#[[:space:]]*console-mode([[:space:]]|$)" { print; exit }' "$loader_conf")"
+            if [ -n "$orig_to" ]; then
+                kv_set "$MANIFEST_FILE" "SD_TIMEOUT_EXISTED" "1"
+                kv_set "$MANIFEST_FILE" "SD_TIMEOUT_COMMENTED" "0"
+                kv_set "$MANIFEST_FILE" "SD_TIMEOUT_ORIG" "$orig_to"
+            elif [ -n "$orig_to_c" ]; then
+                kv_set "$MANIFEST_FILE" "SD_TIMEOUT_EXISTED" "0"
+                kv_set "$MANIFEST_FILE" "SD_TIMEOUT_COMMENTED" "1"
+                kv_set "$MANIFEST_FILE" "SD_TIMEOUT_ORIG" "$orig_to_c"
+            else
+                kv_set "$MANIFEST_FILE" "SD_TIMEOUT_EXISTED" "0"
+                kv_set "$MANIFEST_FILE" "SD_TIMEOUT_COMMENTED" "0"
+                kv_set "$MANIFEST_FILE" "SD_TIMEOUT_ORIG" ""
+            fi
+            if [ -n "$orig_cm" ]; then
+                kv_set "$MANIFEST_FILE" "SD_CMODE_EXISTED" "1"
+                kv_set "$MANIFEST_FILE" "SD_CMODE_COMMENTED" "0"
+                kv_set "$MANIFEST_FILE" "SD_CMODE_ORIG" "$orig_cm"
+            elif [ -n "$orig_cm_c" ]; then
+                kv_set "$MANIFEST_FILE" "SD_CMODE_EXISTED" "0"
+                kv_set "$MANIFEST_FILE" "SD_CMODE_COMMENTED" "1"
+                kv_set "$MANIFEST_FILE" "SD_CMODE_ORIG" "$orig_cm_c"
+            else
+                kv_set "$MANIFEST_FILE" "SD_CMODE_EXISTED" "0"
+                kv_set "$MANIFEST_FILE" "SD_CMODE_COMMENTED" "0"
+                kv_set "$MANIFEST_FILE" "SD_CMODE_ORIG" ""
+            fi
+        fi
+
+        tx_track_file "$loader_conf"
+        loader_conf_set_key "$loader_conf" "timeout" "0" || true
+        loader_conf_set_key "$loader_conf" "console-mode" "keep" || true
+        summary_bootloader="systemd-boot (${loader_conf}: timeout 0, console-mode keep)"
+
+        # Check Type #1 entries first
+        local entries_dir
+        entries_dir="$(rpath "${DETECTED_ESP}/loader/entries")"
+        local -a entry_files=()
+        if [ -d "$entries_dir" ]; then
+            while IFS= read -r ef; do
+                entry_files+=("$ef")
+            done < <(find "$entries_dir" -maxdepth 1 -type f -name '*.conf' | LC_ALL=C sort)
+        fi
+
+        if [ "${#entry_files[@]}" -gt 0 ]; then
+            if [ "$is_first_backup" -eq 1 ]; then
+                kv_set "$MANIFEST_FILE" "CMDLINE_MODE" "sd-entries"
+            fi
+            local ef base rel safe_key updated_entries=""
+            local -a modified_list=()
+            for ef in "${entry_files[@]}"; do
+                base="$(basename "$ef")"
+                rel="${DETECTED_ESP}/loader/entries/${base}"
+                if [ "$is_first_backup" -eq 1 ]; then
+                    backup_save_file "$ef" "$rel"
+                fi
+                case "$base" in
+                    *-fallback.conf|*-rescue.conf)
+                        log_info "保留回退/救援启动项日志输出: ${rel}"
+                        continue
+                        ;;
+                esac
+                local opt_line
+                opt_line="$(awk '/^[[:space:]]*options[[:space:]]+/ { sub(/^[[:space:]]*options[[:space:]]+/, ""); print; exit }' "$ef")"
+                if [ -z "$opt_line" ]; then
+                    log_warn "跳过无 options 行的启动项: ${rel}"
+                    continue
+                fi
+                merge_cmdline_params "$opt_line"
+                safe_key="ENTRY_$(printf '%s' "$base" | tr -c 'A-Za-z0-9_' '_')"
+                if [ "$is_first_backup" -eq 1 ]; then
+                    kv_set "$MANIFEST_FILE" "${safe_key}_REL" "$rel"
+                    kv_set "$MANIFEST_FILE" "${safe_key}_ADDED" "$MERGED_ADDED"
+                    kv_set "$MANIFEST_FILE" "${safe_key}_REPLACED" "$MERGED_REPLACED"
+                fi
+                if [ "$MERGED_CHANGED" -eq 1 ]; then
+                    tx_track_file "$ef"
+                    local tmp_ef
+                    tmp_ef="$(mktemp)"
+                    awk -v newopts="$MERGED_LINE" '
+                        BEGIN { done = 0 }
+                        /^[[:space:]]*options[[:space:]]+/ && !done {
+                            print "options " newopts
+                            done = 1
+                            next
+                        }
+                        { print }
+                    ' "$ef" > "$tmp_ef"
+                    write_atomic "$ef" "$tmp_ef"
+                    rm -f "$tmp_ef"
+                fi
+                modified_list+=("$base")
+                updated_entries="${updated_entries}${base} "
+            done
+            if [ "$is_first_backup" -eq 1 ]; then
+                kv_set "$MANIFEST_FILE" "SD_MODIFIED_ENTRIES" "${modified_list[*]:-}"
+            fi
+            summary_cmdline="systemd-boot entries updated: ${updated_entries:-none}"
+        else
+            # Type #2 UKI mode: /etc/kernel/cmdline or /etc/cmdline.d/
+            local cmdline_file dropin_dir dropin_file
+            cmdline_file="$(rpath /etc/kernel/cmdline)"
+            dropin_dir="$(rpath /etc/cmdline.d)"
+            dropin_file="${dropin_dir}/99-aetheris-silent-boot.conf"
+
+            if [ -f "$cmdline_file" ]; then
+                if [ "$is_first_backup" -eq 1 ]; then
+                    backup_save_file "$cmdline_file" "/etc/kernel/cmdline"
+                    kv_set "$MANIFEST_FILE" "CMDLINE_MODE" "uki-file"
+                    kv_set "$MANIFEST_FILE" "CREATED_CMDLINE_FILE" "0"
+                fi
+                local cur_cmd
+                cur_cmd="$(grep -v '^[[:space:]]*#' "$cmdline_file" | tr '\n' ' ' | xargs 2>/dev/null || true)"
+                merge_cmdline_params "$cur_cmd"
+                if [ "$is_first_backup" -eq 1 ]; then
+                    kv_set "$MANIFEST_FILE" "UKI_ADDED" "$MERGED_ADDED"
+                    kv_set "$MANIFEST_FILE" "UKI_REPLACED" "$MERGED_REPLACED"
+                fi
+                if [ "$MERGED_CHANGED" -eq 1 ]; then
+                    tx_track_file "$cmdline_file"
+                    local tmp_cmd
+                    tmp_cmd="$(mktemp)"
+                    printf '%s\n' "$MERGED_LINE" > "$tmp_cmd"
+                    write_atomic "$cmdline_file" "$tmp_cmd"
+                    rm -f "$tmp_cmd"
+                    need_mkinitcpio=1
+                fi
+                summary_cmdline="UKI cmdline updated: ${cmdline_file}"
+            elif [ -d "$dropin_dir" ]; then
+                if [ "$is_first_backup" -eq 1 ]; then
+                    kv_set "$MANIFEST_FILE" "CMDLINE_MODE" "uki-dropin"
+                    kv_set "$MANIFEST_FILE" "CREATED_CMDLINE_DROPIN" "1"
+                fi
+                local existing_dropin
+                existing_dropin="$(cat "$dropin_dir"/*.conf 2>/dev/null | grep -v '^[[:space:]]*#' | tr '\n' ' ' | xargs 2>/dev/null || true)"
+                merge_cmdline_params "$existing_dropin"
+                if [ -n "$MERGED_ADDED" ] || [ -n "$MERGED_REPLACED" ]; then
+                    tx_track_file "$dropin_file"
+                    local tmp_drop
+                    tmp_drop="$(mktemp)"
+                    printf '%s %s\n' "$MERGED_ADDED" "$(printf '%s' "$MERGED_REPLACED" | awk '{for(i=1;i<=NF;i++){sub(/.*=>/,"",$i); printf "%s ",$i}}')" | xargs > "$tmp_drop"
+                    write_atomic "$dropin_file" "$tmp_drop"
+                    rm -f "$tmp_drop"
+                    need_mkinitcpio=1
+                fi
+                summary_cmdline="UKI cmdline drop-in updated: ${dropin_file}"
+            elif compgen -G "$(rpath "${DETECTED_ESP}/EFI/Linux/*.efi")" >/dev/null 2>&1; then
+                # Create /etc/kernel/cmdline seeded from /usr/lib/kernel/cmdline or /proc/cmdline
+                local seed=""
+                if [ -f "$(rpath /usr/lib/kernel/cmdline)" ]; then
+                    seed="$(cat "$(rpath /usr/lib/kernel/cmdline)")"
+                elif [ "$BOOT_ROOT" = "/" ] && [ -f /proc/cmdline ]; then
+                    seed="$(cat /proc/cmdline)"
+                fi
+                merge_cmdline_params "$seed"
+                if [ "$is_first_backup" -eq 1 ]; then
+                    kv_set "$MANIFEST_FILE" "CMDLINE_MODE" "uki-file"
+                    kv_set "$MANIFEST_FILE" "CREATED_CMDLINE_FILE" "1"
+                    kv_set "$MANIFEST_FILE" "UKI_ADDED" "$MERGED_ADDED"
+                    kv_set "$MANIFEST_FILE" "UKI_REPLACED" "$MERGED_REPLACED"
+                fi
+                tx_track_file "$cmdline_file"
+                local tmp_new_cmd
+                tmp_new_cmd="$(mktemp)"
+                printf '%s\n' "$MERGED_LINE" > "$tmp_new_cmd"
+                write_atomic "$cmdline_file" "$tmp_new_cmd"
+                rm -f "$tmp_new_cmd"
+                need_mkinitcpio=1
+                summary_cmdline="UKI cmdline created: ${cmdline_file}"
+            else
+                if [ "$is_first_backup" -eq 1 ]; then
+                    kv_set "$MANIFEST_FILE" "CMDLINE_MODE" "none"
+                fi
+                log_warn "systemd-boot 未发现 entries/*.conf 或 UKI cmdline 文件，已跳过内核参数修改。"
+                summary_cmdline="skipped (no entries or UKI cmdline found)"
+            fi
+        fi
+
+    elif [ "$DETECTED_BOOTLOADER" = "grub" ]; then
+        if [ "$is_first_backup" -eq 1 ]; then
+            backup_save_file "$default_grub" "/etc/default/grub"
+            backup_save_file "$grub_cfg" "/boot/grub/grub.cfg"
+            kv_set "$MANIFEST_FILE" "CMDLINE_MODE" "grub"
+
+            local g_to g_to_c g_ts g_ts_c g_cmd g_cmd_c
+            g_to="$(grub_get_raw_line "$default_grub" "GRUB_TIMEOUT")"
+            g_to_c="$(grub_get_commented_line "$default_grub" "GRUB_TIMEOUT")"
+            g_ts="$(grub_get_raw_line "$default_grub" "GRUB_TIMEOUT_STYLE")"
+            g_ts_c="$(grub_get_commented_line "$default_grub" "GRUB_TIMEOUT_STYLE")"
+            g_cmd="$(grub_get_raw_line "$default_grub" "GRUB_CMDLINE_LINUX_DEFAULT")"
+            g_cmd_c="$(grub_get_commented_line "$default_grub" "GRUB_CMDLINE_LINUX_DEFAULT")"
+
+            if [ -n "$g_to" ]; then
+                kv_set "$MANIFEST_FILE" "GRUB_TO_EXISTED" "1"
+                kv_set "$MANIFEST_FILE" "GRUB_TO_COMMENTED" "0"
+                kv_set "$MANIFEST_FILE" "GRUB_TO_ORIG" "$g_to"
+            elif [ -n "$g_to_c" ]; then
+                kv_set "$MANIFEST_FILE" "GRUB_TO_EXISTED" "0"
+                kv_set "$MANIFEST_FILE" "GRUB_TO_COMMENTED" "1"
+                kv_set "$MANIFEST_FILE" "GRUB_TO_ORIG" "$g_to_c"
+            else
+                kv_set "$MANIFEST_FILE" "GRUB_TO_EXISTED" "0"
+                kv_set "$MANIFEST_FILE" "GRUB_TO_COMMENTED" "0"
+                kv_set "$MANIFEST_FILE" "GRUB_TO_ORIG" ""
+            fi
+
+            if [ -n "$g_ts" ]; then
+                kv_set "$MANIFEST_FILE" "GRUB_TS_EXISTED" "1"
+                kv_set "$MANIFEST_FILE" "GRUB_TS_COMMENTED" "0"
+                kv_set "$MANIFEST_FILE" "GRUB_TS_ORIG" "$g_ts"
+            elif [ -n "$g_ts_c" ]; then
+                kv_set "$MANIFEST_FILE" "GRUB_TS_EXISTED" "0"
+                kv_set "$MANIFEST_FILE" "GRUB_TS_COMMENTED" "1"
+                kv_set "$MANIFEST_FILE" "GRUB_TS_ORIG" "$g_ts_c"
+            else
+                kv_set "$MANIFEST_FILE" "GRUB_TS_EXISTED" "0"
+                kv_set "$MANIFEST_FILE" "GRUB_TS_COMMENTED" "0"
+                kv_set "$MANIFEST_FILE" "GRUB_TS_ORIG" ""
+            fi
+
+            if [ -n "$g_cmd" ]; then
+                kv_set "$MANIFEST_FILE" "GRUB_CMD_EXISTED" "1"
+                kv_set "$MANIFEST_FILE" "GRUB_CMD_COMMENTED" "0"
+                kv_set "$MANIFEST_FILE" "GRUB_CMD_ORIG" "$g_cmd"
+            elif [ -n "$g_cmd_c" ]; then
+                kv_set "$MANIFEST_FILE" "GRUB_CMD_EXISTED" "0"
+                kv_set "$MANIFEST_FILE" "GRUB_CMD_COMMENTED" "1"
+                kv_set "$MANIFEST_FILE" "GRUB_CMD_ORIG" "$g_cmd_c"
+            else
+                kv_set "$MANIFEST_FILE" "GRUB_CMD_EXISTED" "0"
+                kv_set "$MANIFEST_FILE" "GRUB_CMD_COMMENTED" "0"
+                kv_set "$MANIFEST_FILE" "GRUB_CMD_ORIG" ""
+            fi
+        fi
+
+        tx_track_file "$default_grub"
+        tx_track_file "$grub_cfg"
+
+        local g_changed=0
+        if grub_set_var "$default_grub" "GRUB_TIMEOUT" "0"; then g_changed=1; fi
+        if grub_set_var "$default_grub" "GRUB_TIMEOUT_STYLE" "hidden"; then g_changed=1; fi
+
+        local cur_grub_cmd_line
+        cur_grub_cmd_line="$(grub_get_raw_line "$default_grub" "GRUB_CMDLINE_LINUX_DEFAULT")"
+        grub_extract_cmdline "$cur_grub_cmd_line"
+        merge_cmdline_params "$GRUB_CMD_VALUE"
+        if [ "$is_first_backup" -eq 1 ]; then
+            kv_set "$MANIFEST_FILE" "GRUB_CMD_QUOTE" "$GRUB_CMD_QUOTE"
+            kv_set "$MANIFEST_FILE" "GRUB_CMD_ADDED" "$MERGED_ADDED"
+            kv_set "$MANIFEST_FILE" "GRUB_CMD_REPLACED" "$MERGED_REPLACED"
+        fi
+        if [ "$MERGED_CHANGED" -eq 1 ]; then
+            grub_set_var "$default_grub" "GRUB_CMDLINE_LINUX_DEFAULT" "${GRUB_CMD_QUOTE}${MERGED_LINE}${GRUB_CMD_QUOTE}" || true
+            g_changed=1
+        fi
+
+        if [ "$g_changed" -eq 1 ] || [ ! -f "$grub_cfg" ]; then
+            need_grub_mkconfig=1
+        fi
+        summary_bootloader="GRUB (/etc/default/grub: GRUB_TIMEOUT=0, GRUB_TIMEOUT_STYLE=hidden)"
+        summary_cmdline="GRUB_CMDLINE_LINUX_DEFAULT updated"
+    else
+        log_warn "未检测到受支持的引导器 (systemd-boot / GRUB)，安全跳过引导菜单与内核参数修改。"
+        if [ "$is_first_backup" -eq 1 ]; then
+            kv_set "$MANIFEST_FILE" "CMDLINE_MODE" "none"
+        fi
+    fi
+
+    # -------------------------------------------------------------------------
+    # Step 2: Plymouth theme & mkinitcpio HOOKS
+    # -------------------------------------------------------------------------
+    if plymouth_is_available; then
+        local prev_theme target_theme
+        prev_theme="$(plymouth_get_current_theme)"
+        target_theme="$(plymouth_pick_target_theme)"
+        TX_PREV_THEME="$prev_theme"
+
+        if [ "$is_first_backup" -eq 1 ]; then
+            kv_set "$META_FILE" "PLYMOUTH_MANAGED" "1"
+            kv_set "$META_FILE" "PLYMOUTH_PREV_THEME" "$prev_theme"
+            if [ -f "$plymouth_conf" ]; then
+                backup_save_file "$plymouth_conf" "/etc/plymouth/plymouthd.conf"
+                kv_set "$MANIFEST_FILE" "PLYMOUTH_CONF_EXISTED" "1"
+            else
+                kv_set "$MANIFEST_FILE" "PLYMOUTH_CONF_EXISTED" "0"
+            fi
+            if [ -f "$mkinitcpio_conf" ]; then
+                backup_save_file "$mkinitcpio_conf" "/etc/mkinitcpio.conf"
+                kv_set "$MANIFEST_FILE" "ORIG_HOOKS" "$(mkinitcpio_get_hooks "$mkinitcpio_conf")"
+            fi
+        fi
+
+        # Set theme (without -R; mkinitcpio -P runs once below)
+        if [ -n "$target_theme" ]; then
+            if [ "$target_theme" = "aetheris" ]; then
+                configure_plymouth_active_logo
+                if [ "$ACTIVE_LOGO_CHANGED" -eq 1 ]; then
+                    need_mkinitcpio=1
+                fi
+                if [ "$is_first_backup" -eq 1 ]; then
+                    kv_set "$META_FILE" "PLYMOUTH_LOGO_MODE" "$ACTIVE_LOGO_MODE"
+                fi
+                log_info "Plymouth Logo 模式: ${ACTIVE_LOGO_MODE}"
+            fi
+            if [ "$prev_theme" != "$target_theme" ]; then
+                tx_track_file "$plymouth_conf"
+                if ! "$CMD_PLYMOUTH_THEME" "$target_theme" >/dev/null 2>&1; then
+                    tx_rollback "plymouth-set-default-theme ${target_theme} 执行失败"
+                    return 1
+                fi
+                TX_THEME_CHANGED=1
+                need_mkinitcpio=1
+            fi
+            if [ "$is_first_backup" -eq 1 ]; then
+                kv_set "$MANIFEST_FILE" "PLYMOUTH_TARGET_THEME" "$target_theme"
+            fi
+            summary_plymouth="theme set to '${target_theme}' (logo: ${ACTIVE_LOGO_MODE:-default}, previous: '${prev_theme}')"
+        else
+            log_warn "未找到可用的 Plymouth 主题 (aetheris/bgrt/spinner)，保持当前主题。"
+            summary_plymouth="skipped (no suitable theme found)"
+        fi
+
+        # Strip --splash from mkinitcpio presets so systemd-stub keeps firmware logo seamlessly
+        strip_uki_preset_splashes "$is_first_backup"
+        if [ "$PRESET_CHANGED" -eq 1 ]; then
+            need_mkinitcpio=1
+            log_info "已移除 UKI preset 中的 --splash 闪屏 (${STRIPPED_PRESET_LIST})，保持 UEFI/Plymouth 无缝衔接。"
+        fi
+
+        # Seamless Plymouth handoff drop-ins:
+        # Defer Plymouth exit until Aetheris Shell commits its first frame,
+        # avoiding the black VT gap between plymouth-quit and Shell reveal.
+        local pq_dir pqw_dir pq_conf pqw_conf systemd_changed=0
+        pq_dir="$(rpath /etc/systemd/system/plymouth-quit.service.d)"
+        pqw_dir="$(rpath /etc/systemd/system/plymouth-quit-wait.service.d)"
+        pq_conf="${pq_dir}/90-aetheris-seamless.conf"
+        pqw_conf="${pqw_dir}/90-aetheris-seamless.conf"
+        if [ "$is_first_backup" -eq 1 ]; then
+            [ -f "$pq_conf" ] && backup_save_file "$pq_conf" "/etc/systemd/system/plymouth-quit.service.d/90-aetheris-seamless.conf"
+            [ -f "$pqw_conf" ] && backup_save_file "$pqw_conf" "/etc/systemd/system/plymouth-quit-wait.service.d/90-aetheris-seamless.conf"
+        fi
+        local tmp_dropin
+        tmp_dropin="$(mktemp)"
+        cat > "$tmp_dropin" <<'DROPINEOF'
+# Managed by aetheris-silent-boot (removed on uninstall).
+# Quit Plymouth with --retain-splash so the final Logo + progress bar frame
+# stays retained in the framebuffer instead of clearing VT1 to black text while
+# releasing VT/DRM master cleanly so SDDM/labwc never deadlock.
+[Service]
+ExecStart=
+ExecStart=-/usr/bin/plymouth quit --retain-splash
+DROPINEOF
+        if [ ! -f "$pq_conf" ] || ! cmp -s "$tmp_dropin" "$pq_conf"; then
+            tx_track_file "$pq_conf"
+            mkdir -p "$pq_dir"
+            write_atomic "$pq_conf" "$tmp_dropin"
+            systemd_changed=1
+        fi
+        rm -f "$tmp_dropin"
+        kv_set "$MANIFEST_FILE" "SEAMLESS_DROPINS" "plymouth-quit.service.d/90-aetheris-seamless.conf"
+        if [ -f "$pqw_conf" ]; then
+            rm -f "$pqw_conf"
+            rmdir "$pqw_dir" 2>/dev/null || true
+            systemd_changed=1
+        fi
+        if [ "$systemd_changed" -eq 1 ] && [ "$BOOT_ROOT" = "/" ] && command -v systemctl >/dev/null 2>&1; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+            log_info "已配置 Plymouth --retain-splash 无缝退场 drop-in，消除黑屏间隙。"
+        fi
+
+        # When SDDM autologin into a Wayland session is enabled, skip launching
+        # an unused Xorg server on VT2 (which deadlocks in VT_WAITACTIVE under
+        # Plymouth --retain-splash and causes an extra VT1->VT2->VT1 black flash).
+        # Use zz- prefix so it sorts after any 99-*.conf vendor/VM overrides.
+        local sddm_dir sddm_seamless sddm_old
+        sddm_dir="$(rpath /etc/sddm.conf.d)"
+        sddm_old="${sddm_dir}/99-aetheris-seamless.conf"
+        sddm_seamless="${sddm_dir}/zz-aetheris-seamless.conf"
+        if [ -d "$sddm_dir" ] && grep -Eq '^[[:space:]]*Session[[:space:]]*=[[:space:]]*aetheris' "$sddm_dir"/*.conf 2>/dev/null; then
+            rm -f "$sddm_old"
+            if [ "$is_first_backup" -eq 1 ] && [ -f "$sddm_seamless" ]; then
+                backup_save_file "$sddm_seamless" "/etc/sddm.conf.d/zz-aetheris-seamless.conf"
+            fi
+            local tmp_sddm
+            tmp_sddm="$(mktemp)"
+            cat > "$tmp_sddm" <<'SDDMEOF'
+# Managed by aetheris-silent-boot (removed on uninstall).
+# Avoid launching an unused Xorg server on VT2 during Wayland autologin so
+# Plymouth --retain-splash hands VT1 directly to labwc without VT deadlock.
+[General]
+DisplayServer=wayland
+SDDMEOF
+            if [ ! -f "$sddm_seamless" ] || ! cmp -s "$tmp_sddm" "$sddm_seamless"; then
+                tx_track_file "$sddm_seamless"
+                write_atomic "$sddm_seamless" "$tmp_sddm"
+                log_info "已启用 SDDM Wayland 直通配置 (${sddm_seamless})，避免 Xorg VT2 死锁与闪黑。"
+            fi
+            rm -f "$tmp_sddm"
+            kv_set "$MANIFEST_FILE" "SDDM_SEAMLESS_DROPIN" "etc/sddm.conf.d/zz-aetheris-seamless.conf"
+        fi
+
+        # Ensure plymouth hook in /etc/mkinitcpio.conf
+        if [ -f "$mkinitcpio_conf" ]; then
+            local cur_hooks
+            cur_hooks="$(mkinitcpio_get_hooks "$mkinitcpio_conf")"
+            hooks_insert_plymouth "$cur_hooks"
+            if [ "$is_first_backup" -eq 1 ]; then
+                kv_set "$MANIFEST_FILE" "PLYMOUTH_HOOK_ADDED" "$HOOK_ADDED"
+            fi
+            if [ "$HOOK_ADDED" -eq 1 ]; then
+                tx_track_file "$mkinitcpio_conf"
+                mkinitcpio_set_hooks "$mkinitcpio_conf" "$NEW_HOOKS" || true
+                need_mkinitcpio=1
+                summary_hooks="added 'plymouth' -> (${NEW_HOOKS})"
+            else
+                summary_hooks="already contains 'plymouth' -> (${cur_hooks})"
+            fi
+        fi
+    else
+        log_info "未检测到 Plymouth，跳过开机 Logo 主题与 HOOKS 注入（静默引导与 quiet 参数仍生效）。"
+        if [ "$is_first_backup" -eq 1 ]; then
+            kv_set "$META_FILE" "PLYMOUTH_MANAGED" "0"
+            kv_set "$MANIFEST_FILE" "PLYMOUTH_HOOK_ADDED" "0"
+        fi
+    fi
+
+    # Commit original backup checksums + completion marker BEFORE rebuilding boot artifacts
+    # so the backup represents the untouched original state (or is removed on rollback).
+    if [ "$is_first_backup" -eq 1 ]; then
+        backup_commit_checksums
+        cat > "$MARKER_FILE" <<EOF
+AETHERIS_SILENT_BOOT_BACKUP=1
+VERSION=${VERSION}
+CREATED=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+BOOTLOADER=${DETECTED_BOOTLOADER}
+EOF
+        chmod 0600 "$MARKER_FILE"
+    fi
+
+    # -------------------------------------------------------------------------
+    # Step 3: Regenerate bootloader config / initramfs (with rollback on error)
+    # -------------------------------------------------------------------------
+    if [ "$need_grub_mkconfig" -eq 1 ]; then
+        if cmd_exists "$CMD_GRUB_MKCONFIG"; then
+            log_info "正在生成 GRUB 配置: ${CMD_GRUB_MKCONFIG} -o ${grub_cfg}"
+            mkdir -p "$(dirname "$grub_cfg")"
+            TX_GRUB_CFG_TARGET="$grub_cfg"
+            if ! "$CMD_GRUB_MKCONFIG" -o "$grub_cfg"; then
+                tx_rollback "grub-mkconfig 执行失败"
+                return 1
+            fi
+            TX_GRUB_RAN=1
+        else
+            log_warn "未找到 grub-mkconfig，跳过重建 ${grub_cfg}。"
+        fi
+    fi
+
+    if [ "$need_mkinitcpio" -eq 1 ]; then
+        if cmd_exists "$CMD_MKINITCPIO"; then
+            log_info "正在重建 initramfs/UKI: ${CMD_MKINITCPIO} -P"
+            if ! "$CMD_MKINITCPIO" -P; then
+                tx_rollback "mkinitcpio -P 执行失败"
+                return 1
+            fi
+        else
+            log_warn "未找到 mkinitcpio，跳过重建 initramfs。"
+        fi
+    fi
+
+    # Summary
+    printf '\n'
+    log_ok "===== Aetheris 静默启动配置摘要 (apply) ====="
+    log_info "引导器:   ${summary_bootloader}"
+    log_info "内核参数: ${summary_cmdline}"
+    log_info "Plymouth: ${summary_plymouth}"
+    log_info "HOOKS:    ${summary_hooks}"
+    log_info "原始备份: ${BACKUP_DIR} ($([ "$is_first_backup" -eq 1 ] && printf '新建' || printf '已锁定未覆盖'))"
+    log_ok "============================================="
+}
+
+# =============================================================================
+# Subcommand: restore
+# =============================================================================
+do_restore() {
+    tx_init
+    trap 'tx_cleanup' EXIT
+
+    if ! backup_is_valid; then
+        log_info "未找到有效的静默启动备份 (${BACKUP_DIR})，无需恢复。"
+        return 0
+    fi
+
+    local bootloader esp cmdline_mode plymouth_managed
+    bootloader="$(kv_get "$META_FILE" "BOOTLOADER")"
+    esp="$(kv_get "$META_FILE" "ESP")"
+    esp="${esp:-/boot}"
+    cmdline_mode="$(kv_get "$MANIFEST_FILE" "CMDLINE_MODE")"
+    plymouth_managed="$(kv_get "$META_FILE" "PLYMOUTH_MANAGED")"
+
+    log_info "开始从备份恢复原始启动配置 (bootloader=${bootloader}, cmdline_mode=${cmdline_mode})"
+
+    local need_grub_mkconfig=0
+    local need_mkinitcpio=0
+    local default_grub grub_cfg mkinitcpio_conf plymouth_conf
+    default_grub="$(rpath /etc/default/grub)"
+    grub_cfg="$(rpath /boot/grub/grub.cfg)"
+    mkinitcpio_conf="$(rpath /etc/mkinitcpio.conf)"
+    plymouth_conf="$(rpath /etc/plymouth/plymouthd.conf)"
+
+    # -------------------------------------------------------------------------
+    # Step 1: Restore Bootloader & Kernel cmdline (diff-merge safe)
+    # -------------------------------------------------------------------------
+    if [ "$bootloader" = "systemd-boot" ]; then
+        local loader_conf
+        loader_conf="$(rpath "${esp}/loader/loader.conf")"
+        if [ -f "$loader_conf" ]; then
+            tx_track_file "$loader_conf"
+            loader_conf_restore_key "$loader_conf" "timeout" "0" \
+                "$(kv_get "$MANIFEST_FILE" "SD_TIMEOUT_ORIG")" \
+                "$(kv_get "$MANIFEST_FILE" "SD_TIMEOUT_COMMENTED")" \
+                "$(kv_get "$MANIFEST_FILE" "SD_TIMEOUT_EXISTED")"
+            loader_conf_restore_key "$loader_conf" "console-mode" "keep" \
+                "$(kv_get "$MANIFEST_FILE" "SD_CMODE_ORIG")" \
+                "$(kv_get "$MANIFEST_FILE" "SD_CMODE_COMMENTED")" \
+                "$(kv_get "$MANIFEST_FILE" "SD_CMODE_EXISTED")"
+        fi
+
+        if [ "$cmdline_mode" = "sd-entries" ]; then
+            local entries_str base safe_key rel ef added replaced opt_line
+            entries_str="$(kv_get "$MANIFEST_FILE" "SD_MODIFIED_ENTRIES")"
+            local -a entry_list=()
+            read -r -a entry_list <<< "$entries_str" || true
+            for base in "${entry_list[@]:-}"; do
+                [ -z "$base" ] && continue
+                safe_key="ENTRY_$(printf '%s' "$base" | tr -c 'A-Za-z0-9_' '_')"
+                rel="$(kv_get "$MANIFEST_FILE" "${safe_key}_REL")"
+                added="$(kv_get "$MANIFEST_FILE" "${safe_key}_ADDED")"
+                replaced="$(kv_get "$MANIFEST_FILE" "${safe_key}_REPLACED")"
+                ef="$(rpath "$rel")"
+                [ -f "$ef" ] || continue
+                opt_line="$(awk '/^[[:space:]]*options[[:space:]]+/ { sub(/^[[:space:]]*options[[:space:]]+/, ""); print; exit }' "$ef")"
+                unmerge_cmdline_params "$opt_line" "$added" "$replaced"
+                if [ "$UNMERGED_CHANGED" -eq 1 ]; then
+                    tx_track_file "$ef"
+                    local tmp_ef
+                    tmp_ef="$(mktemp)"
+                    awk -v newopts="$UNMERGED_LINE" '
+                        BEGIN { done = 0 }
+                        /^[[:space:]]*options[[:space:]]+/ && !done {
+                            print "options " newopts
+                            done = 1
+                            next
+                        }
+                        { print }
+                    ' "$ef" > "$tmp_ef"
+                    write_atomic "$ef" "$tmp_ef"
+                    rm -f "$tmp_ef"
+                fi
+            done
+        elif [ "$cmdline_mode" = "uki-file" ]; then
+            local cmdline_file created_flag added replaced cur_cmd
+            cmdline_file="$(rpath /etc/kernel/cmdline)"
+            created_flag="$(kv_get "$MANIFEST_FILE" "CREATED_CMDLINE_FILE")"
+            added="$(kv_get "$MANIFEST_FILE" "UKI_ADDED")"
+            replaced="$(kv_get "$MANIFEST_FILE" "UKI_REPLACED")"
+            if [ -f "$cmdline_file" ]; then
+                tx_track_file "$cmdline_file"
+                if [ "$created_flag" = "1" ]; then
+                    rm -f "$cmdline_file"
+                    need_mkinitcpio=1
+                else
+                    cur_cmd="$(grep -v '^[[:space:]]*#' "$cmdline_file" | tr '\n' ' ' | xargs 2>/dev/null || true)"
+                    unmerge_cmdline_params "$cur_cmd" "$added" "$replaced"
+                    if [ "$UNMERGED_CHANGED" -eq 1 ]; then
+                        local tmp_cmd
+                        tmp_cmd="$(mktemp)"
+                        printf '%s\n' "$UNMERGED_LINE" > "$tmp_cmd"
+                        write_atomic "$cmdline_file" "$tmp_cmd"
+                        rm -f "$tmp_cmd"
+                        need_mkinitcpio=1
+                    fi
+                fi
+            fi
+        elif [ "$cmdline_mode" = "uki-dropin" ]; then
+            local dropin_file
+            dropin_file="$(rpath /etc/cmdline.d/99-aetheris-silent-boot.conf)"
+            if [ -f "$dropin_file" ]; then
+                tx_track_file "$dropin_file"
+                rm -f "$dropin_file"
+                need_mkinitcpio=1
+            fi
+        fi
+
+    elif [ "$bootloader" = "grub" ]; then
+        if [ -f "$default_grub" ]; then
+            tx_track_file "$default_grub"
+            tx_track_file "$grub_cfg"
+
+            grub_restore_var "$default_grub" "GRUB_TIMEOUT" "0" \
+                "$(kv_get "$MANIFEST_FILE" "GRUB_TO_ORIG")" \
+                "$(kv_get "$MANIFEST_FILE" "GRUB_TO_EXISTED")" \
+                "$(kv_get "$MANIFEST_FILE" "GRUB_TO_COMMENTED")"
+            grub_restore_var "$default_grub" "GRUB_TIMEOUT_STYLE" "hidden" \
+                "$(kv_get "$MANIFEST_FILE" "GRUB_TS_ORIG")" \
+                "$(kv_get "$MANIFEST_FILE" "GRUB_TS_EXISTED")" \
+                "$(kv_get "$MANIFEST_FILE" "GRUB_TS_COMMENTED")"
+
+            local cur_cmd_line quote added replaced existed commented orig_line
+            cur_cmd_line="$(grub_get_raw_line "$default_grub" "GRUB_CMDLINE_LINUX_DEFAULT")"
+            quote="$(kv_get "$MANIFEST_FILE" "GRUB_CMD_QUOTE")"
+            quote="${quote:-\"}"
+            added="$(kv_get "$MANIFEST_FILE" "GRUB_CMD_ADDED")"
+            replaced="$(kv_get "$MANIFEST_FILE" "GRUB_CMD_REPLACED")"
+            existed="$(kv_get "$MANIFEST_FILE" "GRUB_CMD_EXISTED")"
+            commented="$(kv_get "$MANIFEST_FILE" "GRUB_CMD_COMMENTED")"
+            orig_line="$(kv_get "$MANIFEST_FILE" "GRUB_CMD_ORIG")"
+
+            if [ -n "$cur_cmd_line" ]; then
+                grub_extract_cmdline "$cur_cmd_line"
+                unmerge_cmdline_params "$GRUB_CMD_VALUE" "$added" "$replaced"
+                if [ "$existed" = "0" ] && [ -z "$UNMERGED_LINE" ]; then
+                    grub_restore_var "$default_grub" "GRUB_CMDLINE_LINUX_DEFAULT" \
+                        "${cur_cmd_line#*=}" "$orig_line" "$existed" "$commented"
+                elif [ "$UNMERGED_CHANGED" -eq 1 ]; then
+                    grub_set_var "$default_grub" "GRUB_CMDLINE_LINUX_DEFAULT" "${quote}${UNMERGED_LINE}${quote}" || true
+                fi
+            fi
+            need_grub_mkconfig=1
+        fi
+    fi
+
+    # -------------------------------------------------------------------------
+    # Step 2: Restore Plymouth theme & mkinitcpio HOOKS
+    # -------------------------------------------------------------------------
+    if [ "$plymouth_managed" = "1" ]; then
+        local hook_added prev_theme conf_existed
+        hook_added="$(kv_get "$MANIFEST_FILE" "PLYMOUTH_HOOK_ADDED")"
+        prev_theme="$(kv_get "$META_FILE" "PLYMOUTH_PREV_THEME")"
+        conf_existed="$(kv_get "$MANIFEST_FILE" "PLYMOUTH_CONF_EXISTED")"
+        TX_PREV_THEME="$(plymouth_get_current_theme)"
+
+        if [ "$hook_added" = "1" ] && [ -f "$mkinitcpio_conf" ]; then
+            local cur_hooks
+            cur_hooks="$(mkinitcpio_get_hooks "$mkinitcpio_conf")"
+            hooks_remove_plymouth "$cur_hooks"
+            if [ "$cur_hooks" != "$NEW_HOOKS" ]; then
+                tx_track_file "$mkinitcpio_conf"
+                mkinitcpio_set_hooks "$mkinitcpio_conf" "$NEW_HOOKS" || true
+                need_mkinitcpio=1
+            fi
+        fi
+
+        if [ "$conf_existed" = "0" ]; then
+            if [ -f "$plymouth_conf" ]; then
+                tx_track_file "$plymouth_conf"
+                rm -f "$plymouth_conf"
+                need_mkinitcpio=1
+            fi
+        elif [ -n "$prev_theme" ] && [ "$prev_theme" != "__UNSET__" ]; then
+            if cmd_exists "$CMD_PLYMOUTH_THEME"; then
+                tx_track_file "$plymouth_conf"
+                if ! "$CMD_PLYMOUTH_THEME" "$prev_theme" >/dev/null 2>&1; then
+                    log_warn "恢复 Plymouth 主题 '${prev_theme}' 失败，尝试从备份直接还原 plymouthd.conf。"
+                    if [ -f "${FILES_DIR}/etc/plymouth/plymouthd.conf" ]; then
+                        cp -a "${FILES_DIR}/etc/plymouth/plymouthd.conf" "$plymouth_conf"
+                    fi
+                else
+                    TX_THEME_CHANGED=1
+                fi
+                need_mkinitcpio=1
+            elif [ -f "${FILES_DIR}/etc/plymouth/plymouthd.conf" ]; then
+                tx_track_file "$plymouth_conf"
+                cp -a "${FILES_DIR}/etc/plymouth/plymouthd.conf" "$plymouth_conf"
+                need_mkinitcpio=1
+            fi
+        elif [ -f "${FILES_DIR}/etc/plymouth/plymouthd.conf" ]; then
+            tx_track_file "$plymouth_conf"
+            cp -a "${FILES_DIR}/etc/plymouth/plymouthd.conf" "$plymouth_conf"
+            need_mkinitcpio=1
+        fi
+
+        # Restore original mkinitcpio preset files (re-enables original --splash if any)
+        local stripped_presets pbase psrc pdst
+        stripped_presets="$(kv_get "$MANIFEST_FILE" "STRIPPED_PRESETS")"
+        if [ -n "$stripped_presets" ]; then
+            local -a plist=()
+            read -r -a plist <<< "$stripped_presets" || true
+            for pbase in "${plist[@]:-}"; do
+                [ -z "$pbase" ] && continue
+                psrc="${FILES_DIR}/etc/mkinitcpio.d/${pbase}"
+                pdst="$(rpath "/etc/mkinitcpio.d/${pbase}")"
+                if [ -f "$psrc" ]; then
+                    tx_track_file "$pdst"
+                    cp -a "$psrc" "$pdst"
+                    need_mkinitcpio=1
+                    log_info "已恢复 UKI preset: ${pdst}"
+                fi
+            done
+        fi
+
+        # Remove seamless Plymouth systemd drop-ins (or restore pre-existing ones)
+        local seamless_dropins drel dsrc ddst ddir systemd_restored=0
+        seamless_dropins="$(kv_get "$MANIFEST_FILE" "SEAMLESS_DROPINS")"
+        if [ -n "$seamless_dropins" ]; then
+            local -a dlist=()
+            read -r -a dlist <<< "$seamless_dropins" || true
+            for drel in "${dlist[@]:-}"; do
+                [ -z "$drel" ] && continue
+                dsrc="${FILES_DIR}/etc/systemd/system/${drel}"
+                ddst="$(rpath "/etc/systemd/system/${drel}")"
+                if [ -f "$dsrc" ]; then
+                    tx_track_file "$ddst"
+                    cp -a "$dsrc" "$ddst"
+                    systemd_restored=1
+                elif [ -f "$ddst" ]; then
+                    tx_track_file "$ddst"
+                    rm -f "$ddst"
+                    ddir="$(dirname "$ddst")"
+                    rmdir "$ddir" 2>/dev/null || true
+                    systemd_restored=1
+                fi
+            done
+            if [ "$systemd_restored" -eq 1 ] && [ "$BOOT_ROOT" = "/" ] && command -v systemctl >/dev/null 2>&1; then
+                systemctl daemon-reload >/dev/null 2>&1 || true
+                log_info "已移除 Plymouth 延迟退出 drop-in 并重载 systemd。"
+            fi
+        fi
+
+        # Remove SDDM Wayland direct-handoff drop-in (or restore pre-existing one)
+        local sddm_rel sddm_src sddm_dst
+        sddm_rel="$(kv_get "$MANIFEST_FILE" "SDDM_SEAMLESS_DROPIN")"
+        if [ -n "$sddm_rel" ]; then
+            sddm_src="${FILES_DIR}/${sddm_rel}"
+            sddm_dst="$(rpath "/${sddm_rel}")"
+            if [ -f "$sddm_src" ]; then
+                tx_track_file "$sddm_dst"
+                cp -a "$sddm_src" "$sddm_dst"
+            elif [ -f "$sddm_dst" ]; then
+                tx_track_file "$sddm_dst"
+                rm -f "$sddm_dst"
+                log_info "已移除 SDDM Wayland 直通配置: ${sddm_dst}"
+            fi
+        fi
+    fi
+
+    # -------------------------------------------------------------------------
+    # Step 3: Regenerate bootloader config / initramfs (rollback keeps backup!)
+    # -------------------------------------------------------------------------
+    if [ "$need_grub_mkconfig" -eq 1 ]; then
+        if cmd_exists "$CMD_GRUB_MKCONFIG"; then
+            log_info "正在重建恢复后的 GRUB 配置: ${CMD_GRUB_MKCONFIG} -o ${grub_cfg}"
+            TX_GRUB_CFG_TARGET="$grub_cfg"
+            if ! "$CMD_GRUB_MKCONFIG" -o "$grub_cfg"; then
+                tx_rollback "卸载恢复阶段 grub-mkconfig 执行失败"
+                log_warn "已保留原始备份目录 ${BACKUP_DIR}，请排查后重新执行 restore。"
+                return 1
+            fi
+            TX_GRUB_RAN=1
+        fi
+    fi
+
+    if [ "$need_mkinitcpio" -eq 1 ]; then
+        if cmd_exists "$CMD_MKINITCPIO"; then
+            log_info "正在重建恢复后的 initramfs/UKI: ${CMD_MKINITCPIO} -P"
+            if ! "$CMD_MKINITCPIO" -P; then
+                tx_rollback "卸载恢复阶段 mkinitcpio -P 执行失败"
+                log_warn "已保留原始备份目录 ${BACKUP_DIR}，请排查后重新执行 restore。"
+                return 1
+            fi
+        fi
+    fi
+
+    # -------------------------------------------------------------------------
+    # Step 4: Verify restoration against backed-up state & clean up backup
+    # -------------------------------------------------------------------------
+    local verify_ok=1
+    if [ "$bootloader" = "systemd-boot" ] && [ -f "${FILES_DIR}${esp}/loader/loader.conf" ]; then
+        if ! cmp -s "${FILES_DIR}${esp}/loader/loader.conf" "$(rpath "${esp}/loader/loader.conf")"; then
+            log_info "提示: loader.conf 含卸载前用户新增/修改项（已保留）。"
+        else
+            log_ok "校验通过: ${esp}/loader/loader.conf 已逐字节恢复原状。"
+        fi
+    fi
+    if [ "$bootloader" = "grub" ] && [ -f "${FILES_DIR}/etc/default/grub" ]; then
+        if ! cmp -s "${FILES_DIR}/etc/default/grub" "$default_grub"; then
+            log_info "提示: /etc/default/grub 含用户新增/修改项（已保留）。"
+        else
+            log_ok "校验通过: /etc/default/grub 已逐字节恢复原状。"
+        fi
+    fi
+    if [ "$plymouth_managed" = "1" ] && [ -f "${FILES_DIR}/etc/mkinitcpio.conf" ]; then
+        local orig_hooks cur_hooks_after
+        orig_hooks="$(kv_get "$MANIFEST_FILE" "ORIG_HOOKS")"
+        cur_hooks_after="$(mkinitcpio_get_hooks "$mkinitcpio_conf")"
+        if [ "$orig_hooks" = "$cur_hooks_after" ]; then
+            log_ok "校验通过: /etc/mkinitcpio.conf HOOKS 已恢复原状: (${cur_hooks_after})"
+        elif [ "$(kv_get "$MANIFEST_FILE" "PLYMOUTH_HOOK_ADDED")" = "1" ] \
+            && printf ' %s ' "$cur_hooks_after" | grep -q ' plymouth '; then
+            log_warn "校验异常: HOOKS 仍包含 plymouth: (${cur_hooks_after})"
+            verify_ok=0
+        else
+            log_info "提示: HOOKS 已移除 Aetheris 注入的 plymouth，并保留用户新增项: (${cur_hooks_after})"
+        fi
+    fi
+
+    if [ "$verify_ok" -eq 1 ]; then
+        rm -rf "$BACKUP_DIR"
+        printf '\n'
+        log_ok "===== Aetheris 静默启动恢复摘要 (restore) ====="
+        log_info "引导器:   ${bootloader} 已恢复"
+        log_info "内核参数: Aetheris 追加参数已移除（用户新增参数保留）"
+        log_info "Plymouth: $([ "$plymouth_managed" = "1" ] && printf '已恢复原主题与 HOOKS' || printf '未接管，跳过')"
+        log_info "备份清理: 已清理 ${BACKUP_DIR}"
+        log_ok "==============================================="
+    else
+        log_warn "恢复校验发现异常，保留备份目录 ${BACKUP_DIR} 供手动核查。"
+        return 1
+    fi
+}
+
+# =============================================================================
+# Subcommand: verify / status
+# =============================================================================
+do_status() {
+    detect_bootloader
+    printf 'Aetheris Silent Boot v%s\n' "$VERSION"
+    printf 'Root:         %s\n' "$BOOT_ROOT"
+    printf 'Bootloader:   %s (ESP: %s)\n' "$DETECTED_BOOTLOADER" "$DETECTED_ESP"
+    if backup_is_valid; then
+        printf 'Backup:       PRESENT (%s)\n' "$BACKUP_DIR"
+        printf 'Created:      %s\n' "$(kv_get "$META_FILE" "TIMESTAMP")"
+        if backup_verify_checksums; then
+            printf 'Checksums:    OK\n'
+        else
+            printf 'Checksums:    MISMATCH\n'
+        fi
+        printf 'Prev theme:   %s\n' "$(kv_get "$META_FILE" "PLYMOUTH_PREV_THEME")"
+        printf 'Hook added:   %s\n' "$(kv_get "$MANIFEST_FILE" "PLYMOUTH_HOOK_ADDED")"
+    else
+        printf 'Backup:       NONE (%s)\n' "$BACKUP_DIR"
+    fi
+    if [ -f "$(rpath /etc/mkinitcpio.conf)" ]; then
+        printf 'HOOKS:        (%s)\n' "$(mkinitcpio_get_hooks "$(rpath /etc/mkinitcpio.conf)")"
+    fi
+    if plymouth_is_available; then
+        printf 'Plymouth:     %s\n' "$(plymouth_get_current_theme)"
+    else
+        printf 'Plymouth:     not installed\n'
+    fi
+}
+
+do_verify() {
+    if backup_is_valid; then
+        if backup_verify_checksums; then
+            log_ok "备份完整性校验通过: ${BACKUP_DIR}"
+            return 0
+        else
+            log_error "备份完整性校验失败: ${BACKUP_DIR}"
+            return 1
+        fi
+    else
+        log_info "无待恢复的静默启动备份（系统处于干净/已恢复状态）。"
+        return 0
+    fi
+}
+
+usage() {
+    cat <<EOF
+Usage: $(basename "$0") <apply|restore|verify|status>
+EOF
+}
+
+case "${1:-}" in
+    apply)   do_apply ;;
+    restore) do_restore ;;
+    verify)  do_verify ;;
+    status)  do_status ;;
+    *)       usage >&2; exit 2 ;;
+esac

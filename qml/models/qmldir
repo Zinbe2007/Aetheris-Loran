@@ -1,0 +1,4 @@
+module models
+AppModel 1.0 AppModel.qml
+MoviePreviewModel 1.0 MoviePreviewModel.qml
+

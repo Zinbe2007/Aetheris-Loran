@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Aetheris Web 测试 · 复杂网页降级</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0F0E0C; color: #E7E0D4; overflow: hidden;
+         font-family: system-ui, "Noto Sans SC", sans-serif; }
+  h1 { font-size: 26px; margin: 24px 32px 8px; }
+  p.hint { margin: 0 32px 18px; color: #8E8579; font-size: 15px; }
+  .stage { position: relative; height: calc(100vh - 130px); }
+  .abs { position: absolute; border-radius: 14px; border: 2px solid #4A423A;
+         background: #1D1B20; color: #F6F1E8; display: flex;
+         align-items: center; justify-content: center; font-size: 17px; }
+  .abs:focus { outline: none; border-color: #B47B55; background: #27242A; }
+  /* 故意使用 transform / 负边距 / 不同尺寸，制造“DOM 顺序 ≠ 视觉顺序” */
+  #tile-a { left: 3%;   top: 6%;  width: 200px; height: 88px; }
+  #tile-b { left: 58%;  top: 4%;  width: 180px; height: 64px; transform: rotate(-1deg); }
+  #tile-c { left: 31%;  top: 14%; width: 150px; height: 150px; }
+  #tile-d { left: 6%;   top: 46%; width: 220px; height: 70px; }
+  #tile-e { left: 52%;  top: 44%; width: 170px; height: 110px; }
+  #tile-f { left: 24%;  top: 74%; width: 260px; height: 66px; }
+  .panel { position: absolute; right: 3%; bottom: 6%; width: 380px; height: 230px;
+           border: 1px solid #35302A; border-radius: 14px; overflow: hidden; background: #171513; }
+  .panel h2 { margin: 0; padding: 12px 16px; font-size: 15px; color: #D2B49A;
+              border-bottom: 1px solid #2A2621; }
+  .panel .body { padding: 12px 16px; }
+  .panel button { width: 100%; height: 44px; margin-bottom: 8px; border-radius: 9px;
+                  border: 1px solid #4A423A; background: #1D1B20; color: #F6F1E8; }
+  .panel button:focus { outline: none; border-color: #B47B55; }
+  iframe { width: 100%; height: 120px; border: 1px solid #35302A; border-radius: 10px; }
+  #trace { position: fixed; left: 32px; bottom: 18px; font-size: 13px; color: #7E7568;
+           white-space: pre-wrap; max-width: 46vw; }
+</style>
+</head>
+<body>
+  <h1>复杂网页：绝对定位 / Shadow DOM / iframe</h1>
+  <p class="hint">验证视觉几何优先于 DOM 顺序，并对 Shadow DOM 与 iframe 给出降级行为</p>
+
+  <div class="stage" id="stage">
+    <!-- DOM 顺序故意与视觉顺序不同：A → E → B → D → C → F -->
+    <button class="abs" id="tile-a" style="left:3%" autofocus>A · 左上</button>
+    <button class="abs" id="tile-e" style="left:52%;top:44%">E · 中右</button>
+    <button class="abs" id="tile-b" style="left:58%;top:4%">B · 右上</button>
+    <button class="abs" id="tile-d" style="left:6%;top:46%">D · 左中</button>
+    <button class="abs" id="tile-c" style="left:31%;top:14%">C · 中上</button>
+    <button class="abs" id="tile-f" style="left:24%;top:74%">F · 底部</button>
+
+    <div class="panel">
+      <h2>自定义组件与内嵌容器</h2>
+      <div class="body">
+        <div id="shadow-host"></div>
+        <div id="tile-g-wrap"></div>
+        <iframe id="frame-local" src="iframe_child.html" title="同源 iframe"></iframe>
+        <iframe id="frame-remote" title="跨域 iframe"
+                src="data:text/html,%3Cbutton%3ERemote%3C/button%3E"></iframe>
+      </div>
+    </div>
+  </div>
+
+  <div id="trace"></div>
+
+<script>
+(function () {
+  var trace = document.getElementById('trace');
+  function line(t) {
+    trace.textContent = t + "\n" + trace.textContent.split("\n").slice(0, 6).join("\n");
+  }
+
+  // 1. 开放 Shadow DOM 组件
+  var host = document.getElementById('shadow-host');
+  var root = host.attachShadow({ mode: 'open' });
+  root.innerHTML =
+    '<style>button{width:100%;height:40px;margin-bottom:8px;border-radius:9px;' +
+    'border:1px solid #4A423A;background:#1D1B20;color:#F6F1E8;font-size:14px}' +
+    'button:focus{outline:none;border-color:#B47B55}</style>' +
+    '<button id="shadow-1">Shadow 按钮 1</button>' +
+    '<button id="shadow-2">Shadow 按钮 2</button>';
+  root.getElementById('shadow-1').addEventListener('click', function () {
+    line("Shadow 按钮 1 被激活"); console.log("[FIXTURE] click=shadow-1");
+  });
+
+  // 2. 没有 tabindex 的自定义可点击组件（依赖 [onclick] / role 兜底）
+  var custom = document.createElement('div');
+  custom.id = 'tile-g';
+  custom.setAttribute('role', 'button');
+  custom.setAttribute('tabindex', '0');
+  custom.textContent = 'G · 自定义组件';
+  custom.style.cssText = 'width:100%;height:40px;margin-bottom:8px;border-radius:9px;' +
+    'border:1px solid #4A423A;background:#1D1B20;color:#F6F1E8;display:flex;' +
+    'align-items:center;justify-content:center;font-size:14px';
+  custom.addEventListener('click', function () {
+    line("自定义组件 G 被激活"); console.log("[FIXTURE] click=tile-g");
+  });
+  document.getElementById('tile-g-wrap').appendChild(custom);
+
+  document.addEventListener('focusin', function (e) {
+    var el = e.target;
+    if (!el) return;
+    var id = el.id || (el.getRootNode && el.getRootNode() !== document ? 'shadow' : '');
+    if (id) {
+      line("焦点 → " + id);
+      console.log("[FIXTURE] focus=" + id);
+    }
+  }, true);
+
+  // iframe 内部焦点（同源可读）
+  var local = document.getElementById('frame-local');
+  local.addEventListener('load', function () {
+    try {
+      var doc = local.contentDocument;
+      doc.addEventListener('click', function (ev) {
+        if (ev.target && ev.target.id) {
+          line("iframe 内点击 " + ev.target.id);
+          console.log("[FIXTURE] iframe-click=" + ev.target.id);
+        }
+      });
+    } catch (e) { /* 跨域时静默 */ }
+  });
+})();
+</script>
+</body>
+</html>

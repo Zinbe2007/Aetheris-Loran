@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Aetheris Web 测试 · 基础网格</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #12100E; color: #F6F1E8;
+         font-family: system-ui, "Noto Sans SC", sans-serif; padding: 48px; }
+  h1 { font-size: 34px; margin: 0 0 8px; }
+  p.hint { color: #B9B0A4; margin: 0 0 32px; font-size: 18px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 260px); gap: 24px; }
+  button { height: 96px; font-size: 22px; border-radius: 14px;
+           border: 2px solid #4A423A; background: #1D1B20; color: #F6F1E8; }
+  button:focus-visible, button:focus { outline: none; border-color: #B47B55; background: #27242A; }
+  #status { margin-top: 40px; font-size: 20px; color: #D2B49A; }
+  #log { margin-top: 12px; font-size: 16px; color: #8E8579; white-space: pre-wrap; }
+  [data-aetheris-back] { margin-top: 28px; width: 220px; height: 64px; }
+</style>
+</head>
+<body>
+  <h1>基础网格</h1>
+  <p class="hint">方向键移动焦点 · 确认键激活 · 返回键退出</p>
+
+  <div class="grid">
+    <button id="btn-11" data-label="1-1">按钮 1-1</button>
+    <button id="btn-12" data-label="1-2">按钮 1-2</button>
+    <button id="btn-13" data-label="1-3">按钮 1-3</button>
+    <button id="btn-21" data-label="2-1">按钮 2-1</button>
+    <button id="btn-22" data-label="2-2">按钮 2-2</button>
+    <button id="btn-23" data-label="2-3">按钮 2-3</button>
+    <button id="btn-31" data-label="3-1">按钮 3-1</button>
+    <button id="btn-32" data-label="3-2">按钮 3-2</button>
+    <button id="btn-33" data-label="3-3">按钮 3-3</button>
+  </div>
+
+  <button id="page-back" data-aetheris-back>← 网页内返回</button>
+
+  <div id="status">当前焦点：无</div>
+  <div id="log"></div>
+
+<script>
+(function () {
+  var status = document.getElementById('status');
+  var log = document.getElementById('log');
+  var counts = { focus: 0, click: 0 };
+
+  function line(text) {
+    log.textContent = text + "\n" + log.textContent.split("\n").slice(0, 5).join("\n");
+  }
+
+  document.addEventListener('focusin', function (e) {
+    var el = e.target;
+    if (!el || !el.id) return;
+    counts.focus++;
+    status.textContent = "当前焦点：" + el.id + "（第 " + counts.focus + " 次）";
+    line("焦点 → " + el.id);
+    console.log("[FIXTURE] focus=" + el.id);
+  });
+
+  document.addEventListener('click', function (e) {
+    var el = e.target.closest('button');
+    if (!el) return;
+    counts.click++;
+    line("激活 → " + el.id);
+    console.log("[FIXTURE] click=" + el.id);
+  });
+})();
+</script>
+</body>
+</html>

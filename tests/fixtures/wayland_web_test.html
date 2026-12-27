@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aetheris WebEngine Probe</title>
+  <style>
+    html, body { margin: 0; padding: 0; }
+    body {
+      background: #0b3d2e;
+      color: #f1faee;
+      font-family: system-ui, sans-serif;
+      min-height: 4200px;
+    }
+    header {
+      position: sticky; top: 0;
+      padding: 28px 36px;
+      background: rgba(11, 61, 46, 0.96);
+      border-bottom: 2px solid #a8dadc;
+    }
+    h1 { margin: 0 0 10px 0; font-size: 40px; letter-spacing: 1px; }
+    p { margin: 0; font-size: 18px; color: #a8dadc; }
+    .panel { padding: 36px; }
+    input {
+      width: 620px; max-width: 80vw;
+      padding: 18px 20px;
+      font-size: 30px;
+      border-radius: 12px;
+      border: 3px solid #a8dadc;
+      background: #f1faee;
+      color: #0b3d2e;
+    }
+    .card {
+      margin: 28px 0;
+      padding: 22px 26px;
+      border: 1px solid #457b9d;
+      border-radius: 12px;
+      background: #123f32;
+      font-size: 18px;
+      color: #d9f0e6;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>AETHERIS WEBENGINE OK</h1>
+    <p>Qt WebEngine · Ozone/Wayland · 本页由本地 HTTP 服务提供</p>
+  </header>
+
+  <div class="panel">
+    <input id="q" type="text" autofocus placeholder="输入内容会回传到本地测试服务">
+    <div class="card">页面加载成功后，会向 /beacon?event=load 发送信标。</div>
+    <div class="card">键盘输入会触发 /beacon?event=input&amp;value=...</div>
+    <div class="card">滚动会触发 /beacon?event=scroll&amp;y=...</div>
+    <div class="card" id="status">等待事件…</div>
+    <div class="card">SCROLL MARKER 1</div>
+    <div class="card">SCROLL MARKER 2</div>
+    <div class="card">SCROLL MARKER 3</div>
+    <div class="card">SCROLL MARKER 4</div>
+    <div class="card">SCROLL MARKER 5</div>
+    <div class="card">SCROLL MARKER 6</div>
+    <div class="card">SCROLL MARKER 7</div>
+    <div class="card">SCROLL MARKER 8</div>
+    <div class="card">SCROLL MARKER 9</div>
+    <div class="card">SCROLL MARKER 10</div>
+    <div class="card">SCROLL MARKER 11</div>
+    <div class="card">SCROLL MARKER 12</div>
+    <div class="card">SCROLL MARKER 13</div>
+    <div class="card">SCROLL MARKER 14</div>
+    <div class="card">SCROLL MARKER 15</div>
+    <div class="card">SCROLL MARKER 16</div>
+    <div class="card">SCROLL MARKER 17</div>
+    <div class="card">SCROLL MARKER 18</div>
+    <div class="card">SCROLL MARKER 19</div>
+    <div class="card">SCROLL MARKER 20</div>
+    <div class="card" style="margin-bottom:800px">END OF PAGE</div>
+  </div>
+
+  <script>
+    const status = document.getElementById('status');
+    const beacon = (event, extra = '') => {
+      status.textContent = 'event=' + event + (extra ? ' ' + extra : '');
+      fetch('/beacon?event=' + encodeURIComponent(event) + extra).catch(() => {});
+    };
+    window.addEventListener('load', () => {
+      beacon('load');
+      const q = document.getElementById('q');
+      q.focus();
+      q.setSelectionRange(q.value.length, q.value.length);
+    });
+    const q = document.getElementById('q');
+    q.addEventListener('input', (e) => {
+      beacon('input', '&value=' + encodeURIComponent(e.target.value));
+    });
+    let lastY = -100;
+    window.addEventListener('scroll', () => {
+      const y = Math.round(window.scrollY);
+      if (Math.abs(y - lastY) >= 20) {
+        lastY = y;
+        beacon('scroll', '&y=' + y);
+      }
+    });
+  </script>
+</body>
+</html>

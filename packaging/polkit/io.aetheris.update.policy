@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/polkit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Aetheris</vendor>
+  <vendor_url>https://github.com/Zinbe2007/Aetheris-Loran</vendor_url>
+
+  <action id="io.aetheris.update.apply-local">
+    <description>Install a verified local Aetheris update package</description>
+    <description xml:lang="zh_CN">安装经过校验的 Aetheris 本地更新包</description>
+    <message>Authentication is required to apply a local Aetheris system update. User data, settings, and plugins will be preserved.</message>
+    <message xml:lang="zh_CN">执行 Aetheris 本地就地更新需要管理员授权。全部用户资料、设置与插件将被保留。</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/aetheris-update</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+</policyconfig>

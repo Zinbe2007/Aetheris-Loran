@@ -1,0 +1,47 @@
+# =============================================================================
+# Aetheris 观澜 · Loran — 通用硬件设备安全权限规则 (70-aetheris-gamepad.rules)
+# =============================================================================
+# 设计原则：
+# 1. 严格使用 TAG+="uaccess" 仅赋予当前活跃 seat 本地登录用户读写权限；
+# 2. 严禁使用 MODE="0666"，严禁针对特定硬件 VID:PID 写死补丁；
+# 3. 严禁匹配通用物理键盘/鼠标（避免破坏 seat 输入隔离）；
+# 4. 显式匹配 ACTION=="add|change"，确保冷启动及 udevadm trigger --action=change
+#    重放事件后 73-seat-late.rules 能够即时补齐 ACL 权限。
+# =============================================================================
+
+# 1. 标准 Linux/udev 游戏手柄、摇杆及 js* 节点
+ACTION=="add|change", SUBSYSTEM=="input", ENV{ID_INPUT_JOYSTICK}=="1", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="js*", TAG+="uaccess"
+
+# 2. 遥控器、多媒体按键、IR/消费者控制与 HDMI-CEC 等非键鼠按键设备
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEY}=="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{ID_INPUT_MOUSE}!="1", TAG+="uaccess"
+
+# 3. 通用非键鼠 HID 设备（覆盖无线手柄接收器、遥控器、多媒体旋钮等；排除 USB HID 键盘=01、鼠标=02 协议）
+ACTION=="add|change", SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ENV{ID_INPUT_JOYSTICK}=="1", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ATTRS{bInterfaceClass}=="03", ATTRS{bInterfaceProtocol}=="00", TAG+="uaccess"
+
+# 4. HDMI-CEC 遥控总线设备
+ACTION=="add|change", SUBSYSTEM=="cec", KERNEL=="cec*", TAG+="uaccess"
+
+# 5. 音频控制/PCM/混音节点，确保冷启动 USB 声卡与 HDMI 音频即时获得会话权限
+ACTION=="add|change", SUBSYSTEM=="sound", KERNEL=="controlC*|pcmC*|hwC*|seq|timer", TAG+="uaccess"
+
+# 6. 通用 USB 游戏控制器父设备节点（仅匹配已被 udev 标注为 joystick 的设备）
+ACTION=="add|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_INPUT_JOYSTICK}=="1", TAG+="uaccess"
+
+# 7. 兜底匹配：部分内核驱动未置位 ID_INPUT_JOYSTICK 的常见协议名（无 VID:PID）
+ACTION=="add|change", SUBSYSTEM=="input", ATTRS{name}=="*Xbox*", ENV{ID_INPUT_JOYSTICK}="1", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="input", ATTRS{name}=="*X-Box*", ENV{ID_INPUT_JOYSTICK}="1", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="input", ATTRS{name}=="*Sony Interactive Entertainment*", ENV{ID_INPUT_JOYSTICK}="1", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="input", ATTRS{name}=="*Wireless Controller*", ENV{ID_INPUT_JOYSTICK}="1", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="input", ATTRS{name}=="*DualSense*", ENV{ID_INPUT_JOYSTICK}="1", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="input", ATTRS{name}=="*DualShock*", ENV{ID_INPUT_JOYSTICK}="1", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="input", ATTRS{name}=="*Nintendo Switch*", ENV{ID_INPUT_JOYSTICK}="1", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="*Gamepad*", ENV{ID_INPUT_JOYSTICK}="1", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="*Joystick*", ENV{ID_INPUT_JOYSTICK}="1", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}!="1", ENV{ID_INPUT_MOUSE}!="1", ATTRS{name}=="*Remote*", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}!="1", ENV{ID_INPUT_MOUSE}!="1", ATTRS{name}=="*Air Mouse*", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}!="1", ENV{ID_INPUT_MOUSE}!="1", ATTRS{name}=="*Consumer Control*", TAG+="uaccess"
+
+# 8. /dev/uinput：供当前活跃 seat 用户运行虚拟指针后端（严禁 0666）
+ACTION=="add|change", SUBSYSTEM=="misc", KERNEL=="uinput", TAG+="uaccess", OPTIONS+="static_node=uinput"

@@ -1,0 +1,14 @@
+[package]
+name = "aetheris"
+version = "0.10.0"
+schema = 1
+
+[plugins]
+catalog_file = "/usr/share/aetheris/plugins/catalog.json"
+default_permissions = ["events_subscribe", "config_read", "log_write"]
+require_signature = false
+
+[host]
+shutdown_timeout_secs = 5
+restart_delay_secs = 1
+max_restarts = 3

@@ -1,0 +1,13 @@
+{
+  "api_version": 1,
+  "plugins": [
+    {
+      "id": "hello-plugin",
+      "name": "Aetheris Hello Plugin",
+      "version": "0.10.0",
+      "source": "/usr/lib/aetheris/plugins/hello-plugin",
+      "permissions": ["events_subscribe", "events_publish", "state_read_write", "log_write"],
+      "summary": "Reference local plugin; not an online store entry"
+    }
+  ]
+}

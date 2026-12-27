@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Aetheris Web 测试 · 弹窗与下拉菜单</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #12100E; color: #F6F1E8; padding: 40px;
+         font-family: system-ui, "Noto Sans SC", sans-serif; }
+  h1 { font-size: 30px; margin: 0 0 24px; }
+  button { height: 62px; padding: 0 22px; font-size: 19px; border-radius: 12px;
+           border: 2px solid #4A423A; background: #1D1B20; color: #F6F1E8; }
+  button:focus { outline: none; border-color: #B47B55; }
+  .toolbar { display: flex; gap: 18px; align-items: center; }
+
+  .dropdown { position: relative; }
+  .menu { position: absolute; top: 70px; left: 0; width: 280px; padding: 8px;
+          background: #24201C; border: 1px solid #4A423A; border-radius: 12px;
+          display: none; z-index: 20; }
+  .menu.open { display: block; }
+  .menu button { display: block; width: 100%; text-align: left; border: 0;
+                 background: transparent; height: 52px; }
+  .menu button:focus { background: #3A332B; border-radius: 8px; }
+
+  dialog { border: 1px solid #4A423A; border-radius: 18px; background: #1B1917;
+           color: #F6F1E8; width: 520px; padding: 32px; }
+  dialog::backdrop { background: rgba(6, 5, 4, 0.72); }
+  dialog h2 { margin: 0 0 14px; font-size: 26px; }
+  dialog p { color: #B9B0A4; line-height: 1.7; }
+  .dialog-actions { display: flex; gap: 14px; margin-top: 22px; }
+
+  select { height: 62px; min-width: 220px; font-size: 19px; border-radius: 12px;
+           background: #1D1B20; color: #F6F1E8; border: 2px solid #4A423A; }
+
+  #trace { margin-top: 32px; color: #8E8579; font-size: 15px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+  <h1>弹窗 / 下拉菜单 / 原生控件</h1>
+
+  <div class="toolbar">
+    <div class="dropdown">
+      <button id="menu-trigger" aria-haspopup="menu" aria-expanded="false">打开下拉菜单</button>
+      <div class="menu" id="menu" role="menu">
+        <button id="menu-item-1" role="menuitem">菜单项 1</button>
+        <button id="menu-item-2" role="menuitem">菜单项 2</button>
+        <button id="menu-item-3" role="menuitem">菜单项 3</button>
+      </div>
+    </div>
+
+    <button id="open-dialog" autofocus>打开弹窗</button>
+
+    <select id="native-select">
+      <option value="a">选项 A</option>
+      <option value="b">选项 B</option>
+      <option value="c">选项 C</option>
+    </select>
+  </div>
+
+  <dialog id="modal">
+    <h2>这是一个模态弹窗</h2>
+    <p>返回键应当优先关闭这个临时界面，而不是直接离开网页。</p>
+    <div class="dialog-actions">
+      <button id="dialog-ok" autofocus>确定</button>
+      <button id="dialog-cancel">取消</button>
+    </div>
+  </dialog>
+
+  <div id="trace"></div>
+
+<script>
+(function () {
+  var trace = document.getElementById('trace');
+  function line(t) {
+    trace.textContent = t + "\n" + trace.textContent.split("\n").slice(0, 8).join("\n");
+  }
+
+  var menu = document.getElementById('menu');
+  var trigger = document.getElementById('menu-trigger');
+
+  trigger.addEventListener('click', function () {
+    var open = menu.classList.toggle('open');
+    trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+    line("菜单 " + (open ? "打开" : "关闭"));
+    console.log("[FIXTURE] menu=" + (open ? "open" : "closed"));
+    if (open) document.getElementById('menu-item-1').focus();
+  });
+
+  document.getElementById('open-dialog').addEventListener('click', function () {
+    document.getElementById('modal').showModal();
+    line("弹窗打开");
+    console.log("[FIXTURE] dialog=open");
+  });
+
+  document.getElementById('dialog-ok').addEventListener('click', function () {
+    document.getElementById('modal').close();
+    line("弹窗确认关闭");
+    console.log("[FIXTURE] dialog=ok");
+  });
+
+  document.getElementById('dialog-cancel').addEventListener('click', function () {
+    document.getElementById('modal').close();
+    line("弹窗取消关闭");
+    console.log("[FIXTURE] dialog=cancel");
+  });
+
+  document.getElementById('native-select').addEventListener('change', function (e) {
+    line("原生下拉选择 " + e.target.value);
+    console.log("[FIXTURE] select=" + e.target.value);
+  });
+
+  document.addEventListener('focusin', function (e) {
+    if (e.target && e.target.id) {
+      line("焦点 → " + e.target.id);
+      console.log("[FIXTURE] focus=" + e.target.id);
+    }
+  });
+})();
+</script>
+</body>
+</html>

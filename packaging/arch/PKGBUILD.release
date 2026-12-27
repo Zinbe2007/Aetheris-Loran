@@ -1,0 +1,111 @@
+# =============================================================================
+# Aetheris 观澜 · Loran — Arch Linux release source package (P0-L)
+# =============================================================================
+# 从不可变 git archive tarball 构建，适用于干净 Arch chroot/VM 与后续发布。
+#
+# 使用：
+#   packaging/arch/make-source-tarball.sh          # 生成 tarball + sha256
+#   cp packaging/arch/PKGBUILD.release .../PKGBUILD
+#   # 用 tarball 的 sha256 替换 sha256sums=('SKIP')
+#   makepkg -f
+#
+# 注意：发布前必须把 sha256sums=('SKIP') 换成真实校验和；SKIP 只用于本地
+# 开发验证。构建信息需要注入 AETHERIS_GIT_COMMIT（tarball 内没有 .git）。
+# =============================================================================
+
+pkgname=aetheris-loran
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Aetheris 观澜 · Loran - 10-Foot 大屏智能终端 Shell (Wayland)"
+arch=('x86_64')
+url="https://github.com/Zinbe2007/Aetheris-Loran"
+license=('GPL-3.0-or-later')
+install=aetheris-loran.install
+backup=('etc/aetheris/system-info.toml' 'etc/aetheris/aetheris.toml' 'etc/sddm.conf.d/90-aetheris.conf')
+
+depends=(
+    'qt6-base'
+    'qt6-declarative'
+    'qt6-multimedia'
+    'qt6-multimedia-ffmpeg'
+    'qt6-webengine'
+    'qt6-webchannel'
+    'qt6-svg'
+    'qt6-wayland'
+    'mpv'
+    'ffmpeg'
+    'libpulse'
+    'pipewire-pulse'
+    'wireplumber'
+    'networkmanager'
+    'dbus'
+    'polkit'
+    'udisks2'
+    'desktop-file-utils'
+    'labwc'
+    'wayland'
+    'wlr-randr'
+    'xdg-utils'
+    'hicolor-icon-theme'
+    'fcitx5'
+    'fcitx5-chinese-addons'
+    'fcitx5-qt'
+    'fcitx5-gtk'
+    'libsodium'
+    'acl'
+)
+makedepends=(
+    'cmake'
+    'ninja'
+    'gcc'
+    'rust'
+    'pkgconf'
+    'git'
+    'qt6-base'
+    'qt6-declarative'
+    'qt6-webengine'
+    'qt6-multimedia'
+    'qt6-svg'
+    'qt6-webchannel'
+    'libsodium'
+    'acl'
+)
+optdepends=(
+    'plymouth: 开机 Logo 与无缝静默启动动画（推荐）'
+    'chromium: 浏览器与未来在线音乐插件的运行时'
+    'xdg-desktop-portal-wlr: labwc 下截图/录屏 portal'
+    'noto-fonts-cjk: 中文界面字体'
+    'ffmpegthumbnailer: 视频缩略图'
+)
+
+# 发布前替换为 make-source-tarball.sh 输出的真实 sha256。
+source=("aetheris-loran-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "$srcdir/aetheris-loran-$pkgver"
+    CARGO_TARGET_DIR="$srcdir/cargo-target" cargo build --release --locked
+    cmake -S . -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DAETHERIS_GIT_COMMIT="${AETHERIS_GIT_COMMIT:-}" \
+        -DAETHERIS_ENABLE_WEBENGINE=ON \
+        -DAETHERIS_ENABLE_RUST_SYSTEM_INFO=ON \
+        -DAETHERIS_SYSTEM_INFO_BINARY="$srcdir/cargo-target/release/aetheris-system-info" \
+        -DAETHERIS_MUSIC_SERVICE_BINARY="$srcdir/cargo-target/release/aetheris-music-service" \
+        -DAETHERIS_PLUGIN_HOST_BINARY="$srcdir/cargo-target/release/aetheris-plugin-host" \
+        -DAETHERIS_PLATFORM_PROBE_BINARY="$srcdir/cargo-target/release/aetheris-platform-probe" \
+        -DAETHERIS_INPUT_DAEMON_BINARY="$srcdir/cargo-target/release/aetheris-input-daemon" \
+        -DAETHERIS_UPDATE_BINARY="$srcdir/cargo-target/release/aetheris-update" \
+        -DAETHERIS_HELLO_PLUGIN_BINARY="$srcdir/cargo-target/release/aetheris-hello-plugin" \
+        -DBUILD_TESTING=OFF
+    cmake --build build
+}
+
+package() {
+    cd "$srcdir/aetheris-loran-$pkgver"
+    DESTDIR="$pkgdir" cmake --install build --prefix /usr
+
+    install -Dm0644 "$startdir/README.md" \
+        "$pkgdir/usr/share/doc/$pkgname/PACKAGING.md"
+}

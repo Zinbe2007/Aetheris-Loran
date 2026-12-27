@@ -1,0 +1,13 @@
+module pages
+HomeView 1.0 HomeView.qml
+AppDrawerPage 1.0 AppDrawerPage.qml
+SettingsPage 1.0 SettingsPage.qml
+MediaCenterPage 1.0 MediaCenterPage.qml
+MusicPage 1.0 MusicPage.qml
+FileManagerPage 1.0 FileManagerPage.qml
+TerminalPage 1.0 TerminalPage.qml
+VideoPlayerPage 1.0 VideoPlayerPage.qml
+ImageViewerPage 1.0 ImageViewerPage.qml
+MpvVideoSurface 1.0 MpvVideoSurface.qml
+CinematicPreviewHome 1.0 CinematicPreviewHome.qml
+CinematicVideoSurface 1.0 CinematicVideoSurface.qml

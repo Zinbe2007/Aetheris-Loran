@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Aetheris Web 测试 · 视频播放器</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  video { position: fixed; inset: 0; width: 100%; height: 100%; background: #000; }
+  .overlay { position: fixed; left: 40px; top: 32px; right: 40px; display: flex;
+             justify-content: space-between; align-items: flex-start;
+             font-family: system-ui, "Noto Sans SC", sans-serif; color: #F6F1E8;
+             pointer-events: none; }
+  .badge { background: rgba(20, 18, 15, 0.72); border: 1px solid #3E3940;
+           border-radius: 12px; padding: 10px 16px; font-size: 15px; }
+  .controls { position: fixed; left: 50%; bottom: 46px; transform: translateX(-50%);
+              display: flex; gap: 14px; }
+  .controls button { height: 56px; padding: 0 22px; border-radius: 12px; font-size: 18px;
+                     border: 1px solid #4A423A; background: rgba(29, 27, 32, 0.86);
+                     color: #F6F1E8; }
+  .controls button:focus { outline: none; border-color: #B47B55; background: #3A332B; }
+  #trace { position: fixed; right: 32px; bottom: 32px; font-family: ui-monospace, monospace;
+           font-size: 13px; color: #8E8579; white-space: pre-wrap; max-width: 420px; }
+</style>
+</head>
+<body>
+  <!-- 无实际媒体源：用于验证“大屏视频页”左右键快进、确认键播放/暂停的路由 -->
+  <video id="player" controls playsinline preload="none"></video>
+
+  <div class="overlay">
+    <div class="badge" id="mode">视频模式：播放器占据视口 &gt; 55%</div>
+    <div class="badge">左右键快进 / 快退 · 确认键控制播放</div>
+  </div>
+
+  <div class="controls">
+    <button id="btn-prev">上一集</button>
+    <button id="btn-play">播放 / 暂停</button>
+    <button id="btn-next">下一集</button>
+  </div>
+
+  <div id="trace"></div>
+
+<script>
+(function () {
+  var video = document.getElementById('player');
+  var trace = document.getElementById('trace');
+
+  function line(t) {
+    trace.textContent = t + "\n" + trace.textContent.split("\n").slice(0, 6).join("\n");
+  }
+
+  video.addEventListener('play', function () { line("play"); console.log("[FIXTURE] video=play"); });
+  video.addEventListener('pause', function () { line("pause"); console.log("[FIXTURE] video=pause"); });
+  video.addEventListener('seeked', function () {
+    line("seeked → " + Math.round(video.currentTime));
+    console.log("[FIXTURE] video=seek t=" + Math.round(video.currentTime));
+  });
+
+  document.getElementById('btn-play').addEventListener('click', function () {
+    line("按钮：播放 / 暂停");
+    console.log("[FIXTURE] click=play");
+  });
+  document.getElementById('btn-prev').addEventListener('click', function () {
+    line("按钮：上一集");
+    console.log("[FIXTURE] click=prev");
+  });
+  document.getElementById('btn-next').addEventListener('click', function () {
+    line("按钮：下一集");
+    console.log("[FIXTURE] click=next");
+  });
+
+  document.addEventListener('focusin', function (e) {
+    if (e.target && e.target.id) {
+      line("焦点 → " + e.target.id);
+      console.log("[FIXTURE] focus=" + e.target.id);
+    }
+  });
+})();
+</script>
+</body>
+</html>

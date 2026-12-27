@@ -1,0 +1,880 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Aetheris 观澜 · Loran — Wayland 会话入口 (P0-K Spike)
+# =============================================================================
+# 目标：
+#   1. 纯 Wayland 启动 labwc + Aetheris Shell；不启动 Xorg/Openbox；
+#   2. Shell 使用 Qt Wayland 平台插件；DISPLAY 为空；不自动回退 xcb；
+#   3. 不启动/不依赖 Xwayland（labwc 配置 xwaylandPersistence=no，且不拉 X11 客户端）；
+#   4. 保留旧 X11 会话脚本（session/aetheris-session）作为对照，不删除。
+#
+# 用法：
+#   aetheris-wayland-session [Shell 额外参数...]
+#
+# 环境变量（配置优先级最高）：
+#   AETHERIS_WAYLAND_NESTED=1        强制嵌套模式（默认自动检测父 Wayland）
+#   AETHERIS_WAYLAND_RUNTIME_DIR=... 指定会话运行时目录（默认 XDG_RUNTIME_DIR）
+#   AETHERIS_WLR_RENDERER=auto|gles2|pixman|vulkan
+#                                    渲染后端；auto/unset 交给 wlroots
+#   AETHERIS_WLR_RENDERER_FALLBACK=off|pixman
+#                                    仅 pixman 允许一次 opt-in 软件回退
+#   AETHERIS_LABWC_BIN=...           labwc 路径覆盖
+#   AETHERIS_WAYLAND_CONFIG_DIR=...  labwc 配置目录覆盖
+#   AETHERIS_SKIP_FCITX5=1           不自动启动 fcitx5
+#   AETHERIS_SHELL_BIN=...           Shell 可执行文件覆盖
+#
+# 配置文件：/etc/aetheris/wayland-session.conf、~/.config/aetheris/wayland-session.conf
+# =============================================================================
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+# 安装布局与源码布局兼容：
+#   安装：/usr/bin/aetheris-wayland-session + /usr/share/aetheris/{labwc,fcitx5}
+#   源码：<repo>/session/wayland/...
+AETHERIS_DATA_DIR="${AETHERIS_DATA_DIR:-}"
+if [ -z "$AETHERIS_DATA_DIR" ]; then
+    for _candidate in "/usr/share/aetheris" "$REPO_ROOT" "$SCRIPT_DIR/../share/aetheris"; do
+        if [ -d "$_candidate/labwc" ] || [ -d "$_candidate/session/wayland/labwc" ]; then
+            AETHERIS_DATA_DIR="$(cd "$_candidate" && pwd)"
+            break
+        fi
+    done
+fi
+
+# -----------------------------------------------------------------------------
+# 日志
+# -----------------------------------------------------------------------------
+LOG_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/aetheris"
+mkdir -p "$LOG_DIR" 2>/dev/null || LOG_DIR="${TMPDIR:-/tmp}/aetheris-$(id -u)"
+SESSION_LOG="$LOG_DIR/wayland-session.log"
+if [ -f "$SESSION_LOG" ]; then
+    mv -f "$SESSION_LOG" "$LOG_DIR/wayland-session.old.log" 2>/dev/null || true
+fi
+exec > >(tee -a "$SESSION_LOG") 2>&1
+
+echo "======================================================================"
+echo "[Aetheris Wayland] 会话启动时间: $(date '+%Y-%m-%d %H:%M:%S')"
+echo "[Aetheris Wayland] 当前用户: $(id -un) (UID=$(id -u))"
+echo "[Aetheris Wayland] 主机: $(uname -srm)"
+echo "======================================================================"
+
+# -----------------------------------------------------------------------------
+# 0. 保存宿主 Wayland 信息（嵌套测试时用于连接父合成器）
+# -----------------------------------------------------------------------------
+ORIG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}"
+ORIG_WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}"
+
+HOST_WAYLAND_ABS=""
+NESTED=0
+if [ "${AETHERIS_WAYLAND_NESTED:-auto}" != "0" ] && [ -n "$ORIG_WAYLAND_DISPLAY" ]; then
+    case "$ORIG_WAYLAND_DISPLAY" in
+        /*) candidate="$ORIG_WAYLAND_DISPLAY" ;;
+        *)  candidate="${ORIG_RUNTIME_DIR:-/run/user/$(id -u)}/$ORIG_WAYLAND_DISPLAY" ;;
+    esac
+    if [ -S "$candidate" ]; then
+        HOST_WAYLAND_ABS="$candidate"
+        NESTED=1
+    fi
+fi
+
+echo "[Aetheris Wayland] 模式: $([ "$NESTED" -eq 1 ] && echo "嵌套 Wayland（父合成器）" || echo "DRM / 独立 Wayland")"
+echo "[Aetheris Wayland] 宿主 WAYLAND_DISPLAY=${ORIG_WAYLAND_DISPLAY:-<空>} DISPLAY=${DISPLAY:-<空>}"
+
+# -----------------------------------------------------------------------------
+# 1. 运行时目录
+# -----------------------------------------------------------------------------
+if [ -n "${AETHERIS_WAYLAND_RUNTIME_DIR:-}" ]; then
+    RUNTIME_DIR="$AETHERIS_WAYLAND_RUNTIME_DIR"
+elif [ -n "$ORIG_RUNTIME_DIR" ] && [ -w "$ORIG_RUNTIME_DIR" ]; then
+    RUNTIME_DIR="$ORIG_RUNTIME_DIR"
+else
+    RUNTIME_DIR="${TMPDIR:-/tmp}/aetheris-wayland-$(id -u)"
+fi
+mkdir -p "$RUNTIME_DIR"
+chmod 700 "$RUNTIME_DIR" 2>/dev/null || true
+export XDG_RUNTIME_DIR="$RUNTIME_DIR"
+
+# -----------------------------------------------------------------------------
+# 2. Wayland 会话契约：不允许 X11 回退
+# -----------------------------------------------------------------------------
+export XDG_SESSION_TYPE="wayland"
+export XDG_CURRENT_DESKTOP="Aetheris"
+export XDG_SESSION_DESKTOP="aetheris"
+export DESKTOP_SESSION="aetheris"
+export AETHERIS_STANDALONE_SESSION=1
+export QT_QPA_PLATFORM="wayland"
+export QT_AUTO_SCREEN_SCALE_FACTOR=0
+export QT_ASSUME_STDERR_HAS_CONSOLE=1
+
+# 核心壳子默认单用户直进主页。
+
+# Wayland 输入法契约：不使用 XMODIFIERS / FCITX_X11_USE_CLIENT_SIDE_UI。
+export QT_IM_MODULE="${QT_IM_MODULE:-fcitx}"
+export GTK_IM_MODULE="${GTK_IM_MODULE:-fcitx}"
+export SDL_IM_MODULE="${SDL_IM_MODULE:-fcitx}"
+unset DISPLAY XAUTHORITY XMODIFIERS FCITX_X11_USE_CLIENT_SIDE_UI
+
+# Wayland 会话光标与渲染兼容性：
+# 1. 确保 10 英尺大屏有清晰软件光标主题与尺寸（默认 36px）。
+if [ -z "${XCURSOR_THEME:-}" ]; then
+    for _ct in Adwaita breeze_cursors default; do
+        if [ -d "/usr/share/icons/$_ct/cursors" ]; then
+            export XCURSOR_THEME="$_ct"
+            break
+        fi
+    done
+    export XCURSOR_THEME="${XCURSOR_THEME:-Adwaita}"
+fi
+export XCURSOR_SIZE="${XCURSOR_SIZE:-36}"
+
+# 2. 虚拟机 / VMSVGA / 软件渲染场景强制软件光标，避免无硬件光标导致指针不可见。
+if [ -z "${WLR_NO_HARDWARE_CURSORS:-}" ]; then
+    _need_sw_cursor=0
+    if [ "${AETHERIS_WLR_RENDERER:-auto}" = "pixman" ] || [ "${WLR_RENDERER:-}" = "pixman" ]; then
+        _need_sw_cursor=1
+    elif command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt --vm --quiet 2>/dev/null; then
+        _need_sw_cursor=1
+    else
+        for _vf in /sys/class/drm/card*/device/vendor; do
+            [ -r "$_vf" ] || continue
+            case "$(cat "$_vf" 2>/dev/null)" in
+                0x15ad|0x1234|0x1af4|0x1b36|0x80ee)
+                    _need_sw_cursor=1
+                    break
+                    ;;
+            esac
+        done
+    fi
+    if [ "$_need_sw_cursor" -eq 1 ]; then
+        export WLR_NO_HARDWARE_CURSORS=1
+    fi
+fi
+
+# 嵌套模式下 PulseAudio/PipeWire socket 仍属于宿主 runtime dir。
+if [ "$NESTED" -eq 1 ] && [ -n "$ORIG_RUNTIME_DIR" ]; then
+    export PULSE_SERVER="${PULSE_SERVER:-unix:$ORIG_RUNTIME_DIR/pulse/native}"
+    export PIPEWIRE_RUNTIME_DIR="${PIPEWIRE_RUNTIME_DIR:-$ORIG_RUNTIME_DIR}"
+fi
+
+echo "[Aetheris Wayland] XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"
+echo "[Aetheris Wayland] QT_QPA_PLATFORM=$QT_QPA_PLATFORM"
+echo "[Aetheris Wayland] XDG_SESSION_TYPE=$XDG_SESSION_TYPE"
+echo "[Aetheris Wayland] DISPLAY=${DISPLAY:-<空>}"
+echo "[Aetheris Wayland] XCURSOR_THEME=$XCURSOR_THEME XCURSOR_SIZE=$XCURSOR_SIZE WLR_NO_HARDWARE_CURSORS=${WLR_NO_HARDWARE_CURSORS:-0}"
+
+# -----------------------------------------------------------------------------
+# 3. 定位 labwc / 配置 / Shell
+# -----------------------------------------------------------------------------
+LABWC_BIN="${AETHERIS_LABWC_BIN:-}"
+if [ -z "$LABWC_BIN" ]; then
+    LABWC_BIN="$(command -v labwc 2>/dev/null || true)"
+fi
+LOCAL_LABWC="$REPO_ROOT/.spike/tools/root/usr/bin/labwc"
+if [ -z "$LABWC_BIN" ] && [ -x "$LOCAL_LABWC" ]; then
+    LABWC_BIN="$LOCAL_LABWC"
+    export LD_LIBRARY_PATH="$REPO_ROOT/.spike/tools/root/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+if [ -z "$LABWC_BIN" ] || [ ! -x "$LABWC_BIN" ]; then
+    echo "[Aetheris Wayland] 【严重错误】未找到 labwc。"
+    echo "[Aetheris Wayland] 请安装 labwc 后重试。"
+    exit 1
+fi
+
+LABWC_CONFIG_DIR="${AETHERIS_WAYLAND_CONFIG_DIR:-}"
+if [ -z "$LABWC_CONFIG_DIR" ]; then
+    if [ -d "/usr/share/aetheris/labwc" ]; then
+        LABWC_CONFIG_DIR="/usr/share/aetheris/labwc"
+    elif [ -d "$REPO_ROOT/session/wayland/labwc" ]; then
+        LABWC_CONFIG_DIR="$REPO_ROOT/session/wayland/labwc"
+    elif [ -d "$SCRIPT_DIR/../share/aetheris/labwc" ]; then
+        LABWC_CONFIG_DIR="$SCRIPT_DIR/../share/aetheris/labwc"
+    fi
+fi
+if [ ! -f "$LABWC_CONFIG_DIR/rc.xml" ]; then
+    echo "[Aetheris Wayland] 【严重错误】找不到 labwc 配置: $LABWC_CONFIG_DIR/rc.xml"
+    exit 1
+fi
+
+AETHERIS_BIN="${AETHERIS_SHELL_BIN:-}"
+if [ -z "$AETHERIS_BIN" ]; then
+    for candidate in \
+        "/usr/bin/appAetherisLoran" \
+        "/usr/local/bin/appAetherisLoran" \
+        "$REPO_ROOT/build/appAetherisLoran" \
+        "$SCRIPT_DIR/../../build/appAetherisLoran"; do
+        if [ -x "$candidate" ]; then
+            AETHERIS_BIN="$candidate"
+            break
+        fi
+    done
+fi
+if [ -z "$AETHERIS_BIN" ] || [ ! -x "$AETHERIS_BIN" ]; then
+    echo "[Aetheris Wayland] 【严重错误】找不到 Aetheris 可执行程序。"
+    exit 1
+fi
+
+echo "[Aetheris Wayland] labwc: $LABWC_BIN"
+echo "[Aetheris Wayland] labwc 配置: $LABWC_CONFIG_DIR"
+echo "[Aetheris Wayland] Shell: $AETHERIS_BIN"
+
+# -----------------------------------------------------------------------------
+# 4. 启动 labwc
+# -----------------------------------------------------------------------------
+LABWC_PID=""
+SHELL_PID=""
+FCITX_PID=""
+CLEANED=0
+
+# -----------------------------------------------------------------------------
+# 4. D-02 renderer 配置（必须在启动 labwc 之前完成校验）
+# -----------------------------------------------------------------------------
+trim_ascii() {
+    local value="$1"
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
+    printf '%s' "$value"
+}
+
+sanitize_value() {
+    local value="$1"
+    value="${value//[$'\r\n\t']/ }"
+    if [ "${#value}" -gt 64 ]; then
+        value="${value:0:64}..."
+    fi
+    printf '%s' "$value"
+}
+
+config_error() {
+    local message="$*"
+    echo "[Aetheris Wayland] ERROR: $message" >&2
+    echo "[Aetheris Wayland] exit=2 (configuration error); no session processes were started." >&2
+    # tee 的进程替换在立即 exit 时可能来不及落盘；配置错误必须直接写入日志。
+    if [ -n "${SESSION_LOG:-}" ]; then
+        printf '[Aetheris Wayland] ERROR: %s\n' "$message" >>"$SESSION_LOG" 2>/dev/null || true
+        printf '[Aetheris Wayland] exit=2 (configuration error); no session processes were started.\n' >>"$SESSION_LOG" 2>/dev/null || true
+    fi
+    exit 2
+}
+
+check_config_file() {
+    local file="$1" layer="$2" owner mode
+    [ -f "$file" ] || config_error "config is not a regular file: $file"
+    [ -r "$file" ] || config_error "config is not readable: $file"
+    owner="$(stat -c '%u' "$file" 2>/dev/null)" \
+        || config_error "cannot stat config file: $file"
+    mode="$(stat -c '%a' "$file" 2>/dev/null)" \
+        || config_error "cannot stat config file: $file"
+    if [ "$layer" = "system" ]; then
+        [ "$owner" -eq 0 ] || config_error "system config must be owned by root: $file"
+    else
+        [ "$owner" -eq "$(id -u)" ] || config_error "user config must be owned by the current user: $file"
+    fi
+    mode="${mode: -3}"
+    if (( (8#$mode & 022) != 0 )); then
+        config_error "config must not be group/world writable: $file"
+    fi
+}
+
+parse_config_file() {
+    local file="$1" layer="$2"
+    [ -e "$file" ] || return 0
+    check_config_file "$file" "$layer"
+    local line key value lineno=0 seen_renderer=0 seen_fallback=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        lineno=$((lineno + 1))
+        line="${line%$'\r'}"
+        line="$(trim_ascii "$line")"
+        [ -z "$line" ] && continue
+        case "$line" in
+            \#*) continue ;;
+        esac
+        if [[ "$line" != *=* ]]; then
+            config_error "$file:$lineno: expected key=value"
+        fi
+        key="$(trim_ascii "${line%%=*}")"
+        value="$(trim_ascii "${line#*=}")"
+        [ -n "$key" ] || config_error "$file:$lineno: empty key"
+        [ -n "$value" ] || config_error "$file:$lineno: empty value for '$key'"
+        case "$key" in
+            renderer)
+                [ "$seen_renderer" -eq 0 ] || config_error "$file:$lineno: duplicate key 'renderer'"
+                seen_renderer=1
+                CFG_RENDERER="$value"
+                CFG_RENDERER_SOURCE="$file"
+                ;;
+            renderer_fallback)
+                [ "$seen_fallback" -eq 0 ] || config_error "$file:$lineno: duplicate key 'renderer_fallback'"
+                seen_fallback=1
+                CFG_FALLBACK="$value"
+                CFG_FALLBACK_SOURCE="$file"
+                ;;
+            *)
+                config_error "$file:$lineno: unknown key '$key'"
+                ;;
+        esac
+    done < "$file"
+}
+
+validate_renderer_value() {
+    local value="$1" source="$2"
+    [ -n "$value" ] || config_error "empty renderer value (source=$source)"
+    if [[ "$value" == *[[:space:]]* ]]; then
+        config_error "invalid renderer '$(sanitize_value "$value")' (source=$source): whitespace is not allowed"
+    fi
+    case "$value" in
+        auto|gles2|pixman|vulkan) ;;
+        *)
+            config_error "invalid renderer '$(sanitize_value "$value")' (source=$source); allowed: auto | gles2 | pixman | vulkan"
+            ;;
+    esac
+}
+
+validate_fallback_value() {
+    local value="$1" source="$2"
+    [ -n "$value" ] || config_error "empty fallback value (source=$source)"
+    if [[ "$value" == *[[:space:]]* ]]; then
+        config_error "invalid fallback '$(sanitize_value "$value")' (source=$source): whitespace is not allowed"
+    fi
+    case "$value" in
+        off|pixman) ;;
+        *)
+            config_error "invalid fallback '$(sanitize_value "$value")' (source=$source); allowed: off | pixman"
+            ;;
+    esac
+}
+
+CFG_RENDERER=""
+CFG_RENDERER_SOURCE=""
+CFG_FALLBACK=""
+CFG_FALLBACK_SOURCE=""
+SYSTEM_CONFIG="/etc/aetheris/wayland-session.conf"
+USER_CONFIG=""
+if [ -n "${XDG_CONFIG_HOME:-}" ]; then
+    USER_CONFIG="$XDG_CONFIG_HOME/aetheris/wayland-session.conf"
+elif [ -n "${HOME:-}" ]; then
+    USER_CONFIG="$HOME/.config/aetheris/wayland-session.conf"
+fi
+parse_config_file "$SYSTEM_CONFIG" "system"
+if [ -n "$USER_CONFIG" ]; then
+    parse_config_file "$USER_CONFIG" "user"
+fi
+
+RENDERER_REQUEST="auto"
+RENDERER_SOURCE="default"
+FALLBACK_REQUEST="off"
+FALLBACK_SOURCE="default"
+
+if [ "${AETHERIS_WLR_RENDERER+x}" = "x" ]; then
+    RENDERER_REQUEST="$(trim_ascii "$AETHERIS_WLR_RENDERER")"
+    RENDERER_SOURCE="env:AETHERIS_WLR_RENDERER"
+elif [ "${WLR_RENDERER+x}" = "x" ]; then
+    RENDERER_REQUEST="$(trim_ascii "$WLR_RENDERER")"
+    RENDERER_SOURCE="env:WLR_RENDERER"
+elif [ -n "$CFG_RENDERER" ]; then
+    RENDERER_REQUEST="$CFG_RENDERER"
+    RENDERER_SOURCE="config:$CFG_RENDERER_SOURCE"
+fi
+validate_renderer_value "$RENDERER_REQUEST" "$RENDERER_SOURCE"
+
+if [ "${AETHERIS_WLR_RENDERER+x}" = "x" ] && [ "${WLR_RENDERER+x}" = "x" ]; then
+    echo "[Aetheris Wayland] WLR_RENDERER is set but ignored: AETHERIS_WLR_RENDERER has priority"
+fi
+
+if [ "${AETHERIS_WLR_RENDERER_FALLBACK+x}" = "x" ]; then
+    FALLBACK_REQUEST="$(trim_ascii "$AETHERIS_WLR_RENDERER_FALLBACK")"
+    FALLBACK_SOURCE="env:AETHERIS_WLR_RENDERER_FALLBACK"
+elif [ -n "$CFG_FALLBACK" ]; then
+    FALLBACK_REQUEST="$CFG_FALLBACK"
+    FALLBACK_SOURCE="config:$CFG_FALLBACK_SOURCE"
+fi
+validate_fallback_value "$FALLBACK_REQUEST" "$FALLBACK_SOURCE"
+
+RENDERER_EFFECTIVE=""
+if [ "$RENDERER_REQUEST" != "auto" ]; then
+    RENDERER_EFFECTIVE="$RENDERER_REQUEST"
+fi
+RENDERER_SOFTWARE="false"
+RENDERER_FALLBACK_USED="false"
+
+# 只清理本会话的 socket；绝不删除嵌套父合成器的 socket。
+clean_stale_wayland_socket() {
+    local local_socket="$RUNTIME_DIR/wayland-0"
+    local local_lock="$RUNTIME_DIR/wayland-0.lock"
+    if [ "$NESTED" -eq 1 ] && [ "$HOST_WAYLAND_ABS" = "$local_socket" ]; then
+        echo "[Aetheris Wayland] ERROR: nested parent socket equals local runtime socket: $local_socket"
+        echo "[Aetheris Wayland] Set AETHERIS_WAYLAND_RUNTIME_DIR to a separate directory for nested sessions."
+        return 1
+    fi
+    if [ -e "$local_socket" ] || [ -e "$local_lock" ]; then
+        echo "[Aetheris Wayland] removed stale socket/lock: $local_socket"
+    fi
+    rm -f -- "$local_socket" "$local_lock"
+    return 0
+}
+
+stop_labwc_attempt() {
+    if [ -n "${LABWC_PID:-}" ] && kill -0 "$LABWC_PID" 2>/dev/null; then
+        kill -TERM "$LABWC_PID" 2>/dev/null || true
+        for _ in $(seq 1 50); do
+            kill -0 "$LABWC_PID" 2>/dev/null || break
+            sleep 0.1
+        done
+        kill -KILL "$LABWC_PID" 2>/dev/null || true
+    fi
+    if [ -n "${LABWC_PID:-}" ]; then
+        wait "$LABWC_PID" 2>/dev/null || true
+        LABWC_PID=""
+    fi
+}
+
+summarize_labwc_failure() {
+    local logfile="$1"
+    echo "[Aetheris Wayland] labwc failure summary (last matching lines):"
+    if ! grep -E "EGL|Vulkan|renderer|unable to create|Failed to" "$logfile" 2>/dev/null | tail -5 \
+            | sed 's/^/[Aetheris Wayland]   /'; then
+        tail -3 "$logfile" 2>/dev/null | sed 's/^/[Aetheris Wayland]   /' || true
+    fi
+}
+
+start_labwc_attempt() {
+    local renderer="$1" attempt="$2" logfile="$3" ready=0
+    if ! clean_stale_wayland_socket; then
+        return 1
+    fi
+    if [ "$NESTED" -eq 1 ]; then
+        export WLR_BACKENDS="wayland"
+        export WAYLAND_DISPLAY="$HOST_WAYLAND_ABS"
+    else
+        unset WLR_BACKENDS WAYLAND_DISPLAY
+    fi
+    if [ -n "$renderer" ]; then
+        export WLR_RENDERER="$renderer"
+    else
+        unset WLR_RENDERER
+    fi
+    echo "[Aetheris Wayland] labwc_attempt=$attempt renderer=${renderer:-auto} log=$logfile"
+    "$LABWC_BIN" -C "$LABWC_CONFIG_DIR" >>"$logfile" 2>&1 &
+    LABWC_PID=$!
+    for _ in $(seq 1 100); do
+        if ! kill -0 "$LABWC_PID" 2>/dev/null; then
+            break
+        fi
+        if [ -S "$RUNTIME_DIR/wayland-0" ]; then
+            ready=1
+            break
+        fi
+        sleep 0.1
+    done
+    if [ "$ready" -eq 1 ]; then
+        echo "[Aetheris Wayland] labwc_attempt=$attempt result=started"
+        return 0
+    fi
+    echo "[Aetheris Wayland] labwc_attempt=$attempt result=failed"
+    summarize_labwc_failure "$logfile"
+    stop_labwc_attempt
+    clean_stale_wayland_socket || true
+    return 1
+}
+
+cleanup_session() {
+    [ "$CLEANED" -eq 1 ] && return 0
+    CLEANED=1
+    trap - EXIT INT TERM
+
+    echo "[Aetheris Wayland] 清理会话子进程..."
+
+    if [ -n "$SHELL_PID" ] && kill -0 "$SHELL_PID" 2>/dev/null; then
+        kill -TERM "$SHELL_PID" 2>/dev/null || true
+        for _ in $(seq 1 50); do
+            kill -0 "$SHELL_PID" 2>/dev/null || break
+            sleep 0.1
+        done
+        kill -KILL "$SHELL_PID" 2>/dev/null || true
+        wait "$SHELL_PID" 2>/dev/null || true
+    fi
+
+    if [ -n "$FCITX_PID" ] && kill -0 "$FCITX_PID" 2>/dev/null; then
+        kill -TERM "$FCITX_PID" 2>/dev/null || true
+        # 有界等待，避免 Fcitx 忽略 SIGTERM 时清理流程永久挂起。
+        for _ in $(seq 1 50); do
+            kill -0 "$FCITX_PID" 2>/dev/null || break
+            sleep 0.1
+        done
+        kill -KILL "$FCITX_PID" 2>/dev/null || true
+        wait "$FCITX_PID" 2>/dev/null || true
+    fi
+
+    if [ -n "$LABWC_PID" ] && kill -0 "$LABWC_PID" 2>/dev/null; then
+        kill -TERM "$LABWC_PID" 2>/dev/null || true
+        for _ in $(seq 1 50); do
+            kill -0 "$LABWC_PID" 2>/dev/null || break
+            sleep 0.1
+        done
+        kill -KILL "$LABWC_PID" 2>/dev/null || true
+        wait "$LABWC_PID" 2>/dev/null || true
+    fi
+
+    if [ -n "${PLUGIN_HOST_PID:-}" ] && kill -0 "$PLUGIN_HOST_PID" 2>/dev/null; then
+        kill -TERM "$PLUGIN_HOST_PID" 2>/dev/null || true
+        for _ in $(seq 1 30); do
+            kill -0 "$PLUGIN_HOST_PID" 2>/dev/null || break
+            sleep 0.1
+        done
+        kill -KILL "$PLUGIN_HOST_PID" 2>/dev/null || true
+        wait "$PLUGIN_HOST_PID" 2>/dev/null || true
+    fi
+
+    # 本地音乐服务随 Shell 进程退出自动停止。
+    # 本地音乐服务随 Shell 进程退出自动停止，无外部 Node.js 守护进程。
+
+    echo "[Aetheris Wayland] 会话结束时间: $(date '+%Y-%m-%d %H:%M:%S')"
+}
+trap cleanup_session EXIT INT TERM
+
+echo "[Aetheris Wayland] mode=$([ "$NESTED" -eq 1 ] && echo nested || echo standalone)"
+echo "[Aetheris Wayland] renderer_request=$RENDERER_REQUEST source=$RENDERER_SOURCE"
+echo "[Aetheris Wayland] renderer_fallback=$FALLBACK_REQUEST source=$FALLBACK_SOURCE"
+
+if [ "$NESTED" -eq 1 ]; then
+    echo "[Aetheris Wayland] parent_wayland_socket=$HOST_WAYLAND_ABS"
+else
+    # -------------------------------------------------------------------------
+    # 4.2 冷启动硬件/Seat/DRM 就绪与非破坏性设备事件重放
+    # -------------------------------------------------------------------------
+    init_session_hardware() {
+        # 等待 seatd 或 systemd-logind 就绪（最多 10 秒）
+        local waited=0
+        while [ "$waited" -lt 20 ]; do
+            if [ -S /run/seatd.sock ] || [ -d /run/systemd/seats ]; then
+                break
+            fi
+            sleep 0.5
+            waited=$((waited + 1))
+        done
+
+        # 非破坏性设备事件重放：优先调用随包安装的通用脚本，避免硬编码路径。
+        local init_bin=""
+        for _cand in \
+            "/usr/lib/aetheris/aetheris-device-init" \
+            "$REPO_ROOT/session/aetheris-device-init" \
+            "$SCRIPT_DIR/../aetheris-device-init"; do
+            if [ -x "$_cand" ]; then
+                init_bin="$_cand"
+                break
+            fi
+        done
+        if [ -n "$init_bin" ]; then
+            echo "[Aetheris Wayland][hw] 执行冷启动设备就绪脚本: $init_bin"
+            "$init_bin" || true
+        elif command -v udevadm >/dev/null 2>&1 && [ -e /run/udev/control ]; then
+            udevadm settle --timeout=10 2>/dev/null || true
+            if [ "$(id -u)" -eq 0 ]; then
+                udevadm trigger --action=change \
+                    --subsystem-match=input \
+                    --subsystem-match=usb \
+                    --subsystem-match=sound \
+                    --subsystem-match=block \
+                    2>/dev/null || true
+                udevadm settle --timeout=10 2>/dev/null || true
+            fi
+        fi
+
+        # 等待 /dev/dri 出现至少一个 DRM 节点（最多 10 秒），避免冷启动显卡竞态。
+        waited=0
+        while [ "$waited" -lt 40 ]; do
+            if [ -d /dev/dri ] && compgen -G "/dev/dri/card*" >/dev/null 2>&1; then
+                break
+            fi
+            sleep 0.25
+            waited=$((waited + 1))
+        done
+    }
+    init_session_hardware
+
+    if [ ! -d /dev/dri ]; then
+        echo "[Aetheris Wayland] 【严重错误】独立 Wayland 会话需要 /dev/dri（当前不存在）。"
+        echo "[Aetheris Wayland] 在无 GPU 的容器/CI 中请使用嵌套模式或 headless 测试 harness。"
+        exit 1
+    fi
+fi
+
+if ! start_labwc_attempt "$RENDERER_EFFECTIVE" 1 "$LOG_DIR/labwc.log"; then
+    if [ "$FALLBACK_REQUEST" = "pixman" ] && [ "$RENDERER_REQUEST" != "pixman" ]; then
+        echo "[Aetheris Wayland] WARN: GPU renderer failed (requested=$RENDERER_REQUEST); retrying with pixman (software). GPU acceleration is NOT active."
+        if start_labwc_attempt "pixman" 2 "$LOG_DIR/labwc-fallback.log"; then
+            RENDERER_EFFECTIVE="pixman"
+            RENDERER_SOFTWARE="true"
+            RENDERER_FALLBACK_USED="true"
+        else
+            echo "[Aetheris Wayland] 【严重错误】fallback pixman 也失败，查看 $LOG_DIR/labwc-fallback.log"
+            exit 1
+        fi
+    else
+        echo "[Aetheris Wayland] 【严重错误】labwc 未能启动，查看 $LOG_DIR/labwc.log"
+        exit 1
+    fi
+fi
+
+if [ "$RENDERER_REQUEST" = "pixman" ]; then
+    RENDERER_SOFTWARE="true"
+fi
+export WAYLAND_DISPLAY="wayland-0"
+echo "[Aetheris Wayland] labwc 已就绪: WAYLAND_DISPLAY=$WAYLAND_DISPLAY (PID=$LABWC_PID)"
+echo "[Aetheris Wayland] renderer_effective=${RENDERER_EFFECTIVE:-auto} software=$RENDERER_SOFTWARE fallback=$RENDERER_FALLBACK_USED"
+
+# 会话内再确认一次：不得因父环境残留 DISPLAY 而继承 X11。
+unset DISPLAY XAUTHORITY
+
+# -----------------------------------------------------------------------------
+# 4.3 同步会话环境至 D-Bus / systemd --user 并确保音频与外接存储服务在线
+# -----------------------------------------------------------------------------
+sync_user_session_services() {
+    local env_vars=(
+        WAYLAND_DISPLAY
+        XDG_RUNTIME_DIR
+        XDG_SESSION_TYPE
+        XDG_CURRENT_DESKTOP
+        XDG_SESSION_DESKTOP
+        DESKTOP_SESSION
+        QT_QPA_PLATFORM
+        QT_IM_MODULE
+        GTK_IM_MODULE
+        SDL_IM_MODULE
+        XCURSOR_THEME
+        XCURSOR_SIZE
+    )
+    if [ -n "${WLR_NO_HARDWARE_CURSORS:-}" ]; then
+        env_vars+=(WLR_NO_HARDWARE_CURSORS)
+    fi
+    if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+        dbus-update-activation-environment --systemd "${env_vars[@]}" >/dev/null 2>&1 || true
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user import-environment "${env_vars[@]}" >/dev/null 2>&1 || true
+    fi
+
+    # 仅在独立会话（或未显式跳过）时拉起 PipeWire / WirePlumber，避免覆盖嵌套宿主。
+    if [ "$NESTED" -eq 0 ] && command -v systemctl >/dev/null 2>&1; then
+        local unit
+        for unit in pipewire.service pipewire-pulse.service wireplumber.service; do
+            if systemctl --user list-unit-files "$unit" >/dev/null 2>&1; then
+                if ! systemctl --user is-active --quiet "$unit" 2>/dev/null; then
+                    systemctl --user start "$unit" >/dev/null 2>&1 || true
+                    echo "[Aetheris Wayland][audio] 已请求启动用户服务: $unit"
+                fi
+            fi
+        done
+
+        # 有界等待音频守护进程 socket 就绪，减少冷启动 USB/HDMI 声卡竞态。
+        local audio_wait=0
+        while [ "$audio_wait" -lt 12 ]; do
+            if [ -S "$RUNTIME_DIR/pipewire-0" ] || [ -S "$RUNTIME_DIR/pulse/native" ]; then
+                break
+            fi
+            sleep 0.25
+            audio_wait=$((audio_wait + 1))
+        done
+
+        # 如系统安装 gvfs 外接存储卷监视器，确保随会话自动上线。
+        if systemctl --user list-unit-files gvfs-udisks2-volume-monitor.service >/dev/null 2>&1; then
+            if ! systemctl --user is-active --quiet gvfs-udisks2-volume-monitor.service 2>/dev/null; then
+                systemctl --user start --no-block gvfs-udisks2-volume-monitor.service >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
+
+    # 异步唤醒 UDisks2（D-Bus 激活，无 root 要求，不阻塞首帧），确保冷启动外接硬盘即刻枚举。
+    if [ "$NESTED" -eq 0 ] && command -v gdbus >/dev/null 2>&1; then
+        gdbus call --system \
+            --dest org.freedesktop.UDisks2 \
+            --object-path /org/freedesktop/UDisks2 \
+            --method org.freedesktop.DBus.ObjectManager.GetManagedObjects \
+            >/dev/null 2>&1 &
+    fi
+}
+sync_user_session_services || true
+
+# -----------------------------------------------------------------------------
+# 4.5 应用用户持久化的显示分辨率（只接受显示器真实报告的模式）
+# -----------------------------------------------------------------------------
+# 背景：labwc 没有“分辨率配置”；reuseOutputMode 只复用启动时模式，不保存
+# 用户选择。这里在合成器就绪后、Shell 起来前应用 Aetheris 自己的原子配置。
+# 安全：格式白名单 + 输出存在 + 模式在 EDID 列表 + timeout + 失败不退出会话。
+apply_persisted_display_mode() {
+    [ "${AETHERIS_SAFE_DISPLAY:-0}" = "1" ] && {
+        echo "[Aetheris Wayland][display] AETHERIS_SAFE_DISPLAY=1，跳过持久化模式"
+        return 0
+    }
+    command -v wlr-randr >/dev/null 2>&1 || {
+        echo "[Aetheris Wayland][display] 未安装 wlr-randr，使用合成器首选模式"
+        return 0
+    }
+    local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/aetheris/display-mode.conf"
+    [ -r "$cfg" ] || return 0
+
+    local output="" mode=""
+    while IFS='=' read -r k v; do
+        case "$k" in
+            output) output="$v" ;;
+            mode)   mode="$v" ;;
+        esac
+    done <"$cfg"
+
+    [[ "$output" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || {
+        echo "[Aetheris Wayland][display] 配置中的输出名非法，忽略"
+        return 0
+    }
+    [[ "$mode" =~ ^[0-9]{2,5}x[0-9]{2,5}(@[0-9]+(\.[0-9]+)?Hz)?$ ]] || {
+        echo "[Aetheris Wayland][display] 配置中的模式非法，忽略"
+        return 0
+    }
+
+    local inventory
+    inventory="$(timeout 5 wlr-randr --json 2>/dev/null)" || {
+        echo "[Aetheris Wayland][display] 无法读取输出列表，保持合成器模式"
+        return 0
+    }
+    # wlr-randr --json 会格式化输出（冒号后有空格），必须允许空白。
+    printf '%s' "$inventory" | grep -Eq "\"name\"[[:space:]]*:[[:space:]]*\"$output\"" || {
+        echo "[Aetheris Wayland][display] 输出 $output 不存在（换线/换口），跳过"
+        return 0
+    }
+
+    # 若当前输出已处于目标模式，跳过重复 modeset，避免启动期无谓闪黑。
+    local cur_w_h="${mode%%@*}"
+    if printf '%s' "$inventory" | tr '\n' ' ' | grep -Eq "\"name\"[[:space:]]*:[[:space:]]*\"$output\"[^}]*\"width\"[[:space:]]*:[[:space:]]*${cur_w_h%x*}[^}]*\"height\"[[:space:]]*:[[:space:]]*${cur_w_h#*x}[^}]*\"current\"[[:space:]]*:[[:space:]]*true"; then
+        echo "[Aetheris Wayland][display] 输出 $output 已处于目标模式 $mode，跳过 modeset"
+        return 0
+    fi
+
+    if timeout 5 wlr-randr --output "$output" --mode "$mode" >>"$LOG_DIR/display-mode.log" 2>&1; then
+        echo "[Aetheris Wayland][display] 已应用持久化模式: $output $mode"
+    else
+        echo "[Aetheris Wayland][display] 应用失败，保持合成器当前模式（详见 $LOG_DIR/display-mode.log）"
+    fi
+    return 0
+}
+apply_persisted_display_mode || true
+
+# -----------------------------------------------------------------------------
+# 5. Fcitx5（Wayland）
+# -----------------------------------------------------------------------------
+# 首次登录时提供含 pinyin 的 Fcitx profile 模板；绝不覆盖用户已有配置。
+if [ -n "${HOME:-}" ] && [ -n "${AETHERIS_DATA_DIR:-}" ] \
+        && [ -f "$AETHERIS_DATA_DIR/fcitx5/profile" ] \
+        && [ ! -f "$HOME/.config/fcitx5/profile" ]; then
+    mkdir -p "$HOME/.config/fcitx5"
+    cp "$AETHERIS_DATA_DIR/fcitx5/profile" "$HOME/.config/fcitx5/profile"
+    echo "[Aetheris Wayland] 已写入首次 Fcitx 5 profile: $HOME/.config/fcitx5/profile"
+fi
+
+# 只查询名称是否已有 owner，不调用 Fcitx 方法。
+# 直接调用 Controller1.CurrentInputMethod 会触发 D-Bus activation，让
+# fcitx5 在脚本之外启动（FCITX_PID 为空），失败路径就无法定点清理。
+fcitx5_name_has_owner() {
+    command -v gdbus >/dev/null 2>&1 || return 1
+    gdbus call --session --dest org.freedesktop.DBus \
+        --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.NameHasOwner org.fcitx.Fcitx5 2>/dev/null \
+        | grep -q "true"
+}
+
+if [ "${AETHERIS_SKIP_FCITX5:-0}" != "1" ] && command -v fcitx5 >/dev/null 2>&1; then
+    ALREADY_RUNNING=0
+    if fcitx5_name_has_owner; then
+        ALREADY_RUNNING=1
+    fi
+    if [ "$ALREADY_RUNNING" -eq 1 ]; then
+        echo "[Aetheris Wayland] 检测到当前 session bus 已有 Fcitx 5，沿用该实例（测试时建议独立 bus）。"
+    else
+        echo "[Aetheris Wayland] 异步启动 Fcitx 5（不阻塞 Shell 首帧）..."
+        fcitx5 -D >>"$LOG_DIR/fcitx5-wayland.log" 2>&1 &
+        FCITX_PID=$!
+        echo "[Aetheris Wayland] Fcitx 5 PID=$FCITX_PID"
+    fi
+else
+    echo "[Aetheris Wayland] 跳过 Fcitx 5 自动启动。"
+fi
+
+# -----------------------------------------------------------------------------
+# 6. 确保 Rust 插件宿主服务就绪 (io.aetheris.Plugins1)
+# -----------------------------------------------------------------------------
+PLUGIN_HOST_PID=""
+plugin_host_has_owner() {
+    command -v gdbus >/dev/null 2>&1 || return 1
+    gdbus call --session --dest org.freedesktop.DBus \
+        --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.NameHasOwner io.aetheris.Plugins1 2>/dev/null \
+        | grep -q "true"
+}
+if ! plugin_host_has_owner; then
+    PLUGIN_HOST_BIN="$(command -v aetheris-plugin-host 2>/dev/null || true)"
+    if [ -z "$PLUGIN_HOST_BIN" ] && [ -x "$REPO_ROOT/target/release/aetheris-plugin-host" ]; then
+        PLUGIN_HOST_BIN="$REPO_ROOT/target/release/aetheris-plugin-host"
+    fi
+    if [ -n "$PLUGIN_HOST_BIN" ] && [ -x "$PLUGIN_HOST_BIN" ]; then
+        echo "[Aetheris Wayland] 异步启动 Rust 插件宿主（不阻塞 Shell 首帧）: $PLUGIN_HOST_BIN run"
+        "$PLUGIN_HOST_BIN" run >>"$LOG_DIR/plugin-host.log" 2>&1 &
+        PLUGIN_HOST_PID=$!
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 7. 启动 Shell（前台）
+# -----------------------------------------------------------------------------
+if [ "$#" -gt 0 ]; then
+    SHELL_ARGS=("$@")
+else
+    SHELL_ARGS=("--fullscreen")
+fi
+
+# 安全兜底：若 Shell 异常未能通知 Plymouth 退场，8 秒后自动释放。
+if [ "$NESTED" -eq 0 ] && command -v plymouth >/dev/null 2>&1; then
+    (sleep 8; plymouth --ping >/dev/null 2>&1 && plymouth quit --retain-splash >/dev/null 2>&1 || true) &
+fi
+
+# 崩溃自愈：Shell 异常退出时在本会话内有限次重启，避免直接掉回登录界面。
+# 正常退出（exit 0，例如电源菜单关机）不重启；可用 AETHERIS_SHELL_RESTART=0 关闭。
+SHELL_REVEAL_MARKER="$RUNTIME_DIR/aetheris-cold-boot-reveal.done"
+SHELL_RESTARTS=0
+SHELL_MAX_RESTARTS="${AETHERIS_SHELL_MAX_RESTARTS:-0}"  # 0 = 无限重启（大屏端常驻）
+SHELL_EXIT=0
+while :; do
+    SHELL_REVEAL_ENV=0
+    if [ "$NESTED" -eq 0 ] && [ "$SHELL_RESTARTS" -eq 0 ] && [ ! -e "$SHELL_REVEAL_MARKER" ]; then
+        SHELL_REVEAL_ENV=1
+        touch "$SHELL_REVEAL_MARKER" 2>/dev/null || true
+    fi
+    echo "[Aetheris Wayland] 启动 Aetheris Shell: ${SHELL_ARGS[*]} (attempt=$((SHELL_RESTARTS + 1)), cold_boot_reveal=$SHELL_REVEAL_ENV)"
+    AETHERIS_COLD_BOOT_REVEAL="$SHELL_REVEAL_ENV" "$AETHERIS_BIN" "${SHELL_ARGS[@]}" >>"$LOG_DIR/shell.log" 2>&1 &
+    SHELL_PID=$!
+
+    # 等待 Shell 建立窗口；不阻塞，只用于日志。
+    sleep 1
+    if ! kill -0 "$SHELL_PID" 2>/dev/null; then
+        wait "$SHELL_PID" 2>/dev/null
+        SHELL_EXIT=$?
+        echo "[Aetheris Wayland] Shell 启动即退出，exit=$SHELL_EXIT"
+    else
+        wait "$SHELL_PID"
+        SHELL_EXIT=$?
+    fi
+    SHELL_PID=""
+    echo "[Aetheris Wayland] Aetheris Shell 已退出，exit=$SHELL_EXIT"
+
+    # 大屏端 Shell 是会话的唯一 UI：无论正常退出还是崩溃都重新拉起，
+    # 避免把用户留在 SDDM/默认登录界面。维护时用 AETHERIS_SHELL_RESTART=0。
+    [ "${AETHERIS_SHELL_RESTART:-1}" = "0" ] && break
+    if [ "$SHELL_MAX_RESTARTS" -gt 0 ] && [ "$SHELL_RESTARTS" -ge "$SHELL_MAX_RESTARTS" ]; then
+        break
+    fi
+    SHELL_RESTARTS=$((SHELL_RESTARTS + 1))
+    RESTART_DELAY=$((SHELL_RESTARTS * 2))
+    [ "$RESTART_DELAY" -gt 10 ] && RESTART_DELAY=10
+    echo "[Aetheris Wayland] Shell 已退出（exit=$SHELL_EXIT），${RESTART_DELAY} 秒后重启..."
+    sleep "$RESTART_DELAY"
+done
+exit "$SHELL_EXIT"

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Aetheris 观澜
+GenericName=大屏智能终端
+Comment=Aetheris 观澜 · 10-Foot 大屏智能终端 Shell
+Exec=aetheris-loran --fullscreen
+Icon=aetheris
+Terminal=false
+Type=Application
+Categories=AudioVideo;Utility;Game;System;
+Keywords=TV;MediaCenter;Shell;Launcher;
+StartupNotify=true
+StartupWMClass=appAetherisLoran

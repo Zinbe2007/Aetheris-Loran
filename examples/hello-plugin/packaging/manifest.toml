@@ -1,0 +1,33 @@
+manifest_version = 1
+id = "hello-plugin"
+name = "示例插件"
+version = "1.0.0"
+description = "系统自带示例插件（事件、状态与日志演示）"
+author = "Aetheris Team"
+license = "GPL-3.0-or-later"
+icon = "sparkle"
+min_api_version = 1
+target_api_version = 2
+min_shell_version = "0.10.0"
+executable = "bin/aetheris-hello-plugin"
+permissions = ["events_subscribe", "events_publish", "state_read_write", "log_write"]
+capabilities = ["demo.greeting"]
+default_enabled = false
+source = "local"
+
+[[entrypoints]]
+id = "hello_settings"
+kind = "settings_entry"
+label = "示例插件问候设置"
+description = "参考示例插件的声明式设置入口"
+icon = "sparkle"
+action = "describe"
+min_api_version = 1
+
+[settings_schema.greeting]
+type = "string"
+label = "问候语"
+description = "响应事件时返回的文本"
+default = "hello"
+min_len = 1
+max_len = 64

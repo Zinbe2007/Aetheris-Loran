@@ -1,0 +1,1 @@
+../tests/verify_resolutions.py

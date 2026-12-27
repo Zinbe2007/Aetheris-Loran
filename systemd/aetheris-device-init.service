@@ -1,0 +1,16 @@
+[Unit]
+Description=Aetheris Cold-Boot Device Event Replay and Readiness
+Documentation=https://github.com/Zinbe2007/Aetheris-Loran
+After=systemd-udev-settle.service local-fs.target sound.target systemd-logind.service seatd.service
+Wants=systemd-udev-settle.service sound.target
+Before=display-manager.service sddm.service graphical.target
+ConditionPathExists=/run/udev/control
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/aetheris/aetheris-device-init
+RemainAfterExit=yes
+TimeoutStartSec=30
+
+[Install]
+WantedBy=multi-user.target graphical.target

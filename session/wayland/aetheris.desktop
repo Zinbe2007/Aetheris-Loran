@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Aetheris (Wayland)
+Comment=Aetheris 观澜 · 10-Foot 大屏独立会话（Wayland / labwc）
+Exec=/usr/bin/aetheris-wayland-session
+TryExec=/usr/bin/aetheris-wayland-session
+Icon=aetheris
+Type=Application
+DesktopNames=Aetheris
+Keywords=Launch;Session;TV;MediaCenter;Wayland;labwc;

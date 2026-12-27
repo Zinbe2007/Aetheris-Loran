@@ -1,0 +1,4 @@
+module theme
+ScaleManager 1.0 ScaleManager.qml
+Theme 1.0 Theme.qml
+

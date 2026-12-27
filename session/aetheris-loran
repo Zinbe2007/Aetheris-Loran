@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Aetheris 观澜 · Loran - 应用启动包装器 (aetheris-loran)
+# =============================================================================
+# 规范：
+# 1. 设置 Qt/Wayland 显示环境变量（X11 仅显式诊断模式）；
+# 2. 默认保持 10-Foot 大屏全屏体验 (透传参数)；
+# 3. 兼容 /usr/bin/appAetherisLoran 二进制执行路径。
+# =============================================================================
+set -e
+
+# 产品默认 Wayland；不自动回退 xcb。仅当用户显式设置 QT_QPA_PLATFORM=xcb
+# 时用于 X11 对照/诊断，不作为正常启动路径。
+export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland}"
+export QT_AUTO_SCREEN_SCALE_FACTOR="${QT_AUTO_SCREEN_SCALE_FACTOR:-0}"
+
+# 寻找核心二进制主程序
+AETHERIS_BIN=""
+if [ -x "/usr/bin/appAetherisLoran" ]; then
+    AETHERIS_BIN="/usr/bin/appAetherisLoran"
+elif [ -x "/usr/local/bin/appAetherisLoran" ]; then
+    AETHERIS_BIN="/usr/local/bin/appAetherisLoran"
+elif command -v appAetherisLoran >/dev/null 2>&1; then
+    AETHERIS_BIN="$(command -v appAetherisLoran)"
+else
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    if [ -x "$SCRIPT_DIR/appAetherisLoran" ]; then
+        AETHERIS_BIN="$SCRIPT_DIR/appAetherisLoran"
+    elif [ -x "$SCRIPT_DIR/../build/appAetherisLoran" ]; then
+        AETHERIS_BIN="$SCRIPT_DIR/../build/appAetherisLoran"
+    fi
+fi
+
+if [ -z "$AETHERIS_BIN" ] || [ ! -x "$AETHERIS_BIN" ]; then
+    echo "【错误】未找到 Aetheris 主程序 appAetherisLoran！" >&2
+    exit 1
+fi
+
+exec "$AETHERIS_BIN" "$@"
+

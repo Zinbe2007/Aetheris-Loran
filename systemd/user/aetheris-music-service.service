@@ -1,0 +1,17 @@
+[Unit]
+Description=Aetheris Local Music Service
+PartOf=graphical-session.target
+After=dbus.service local-fs.target sound.target pipewire.service pipewire-pulse.service wireplumber.service
+Wants=pipewire.service pipewire-pulse.service wireplumber.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/aetheris-music-service
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=5
+KillMode=mixed
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=graphical-session.target default.target

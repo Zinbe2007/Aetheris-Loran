@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Aetheris Web 测试 · 多滚动区域</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0F0E0C; color: #E7E0D4;
+         font-family: system-ui, "Noto Sans SC", sans-serif; }
+  header { padding: 32px 40px; border-bottom: 1px solid #2A2621; }
+  header h1 { margin: 0; font-size: 28px; }
+  header p { margin: 8px 0 0; color: #8E8579; }
+  .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; padding: 32px 40px; }
+  .panel { border: 1px solid #35302A; border-radius: 16px; background: #171513;
+           padding: 0; overflow: hidden; }
+  .panel h2 { margin: 0; padding: 18px 22px; font-size: 19px; border-bottom: 1px solid #2A2621;
+              color: #D2B49A; }
+  .scroller { height: 420px; overflow-y: auto; padding: 18px 22px; }
+  .scroller p { margin: 0 0 18px; line-height: 1.85; font-size: 17px; color: #B9B0A4; }
+  .scroller button { margin: 6px 0; height: 52px; width: 100%; border-radius: 10px;
+                     border: 1px solid #4A423A; background: #1D1B20; color: #F6F1E8; }
+  .scroller button:focus { outline: none; border-color: #B47B55; background: #27242A; }
+  footer { padding: 40px; }
+  footer button { height: 58px; padding: 0 24px; border-radius: 12px; font-size: 18px;
+                  border: 1px solid #4A423A; background: #1D1B20; color: #F6F1E8; }
+  #trace { position: fixed; right: 20px; bottom: 20px; max-width: 520px;
+           background: #1B1917; border: 1px solid #35302A; border-radius: 12px;
+           padding: 12px 16px; font-size: 13px; color: #8E8579; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>多个内部滚动区域</h1>
+    <p>方向键应只驱动当前区域所在的滚动容器，绝不与页面同时滚动</p>
+  </header>
+
+  <div class="columns">
+    <section class="panel">
+      <h2>左栏（独立滚动）</h2>
+      <div class="scroller" id="scroller-left">
+        <p>左栏内容用于验证内层滚动容器优先。</p>
+        <button id="left-btn-1" autofocus>左栏按钮 1</button>
+        <div id="left-filler"></div>
+        <button id="left-btn-2">左栏按钮 2</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>右栏（独立滚动）</h2>
+      <div class="scroller" id="scroller-right">
+        <p>右栏内容同样独立滚动，互不影响。</p>
+        <button id="right-btn-1">右栏按钮 1</button>
+        <div id="right-filler"></div>
+        <button id="right-btn-2">右栏按钮 2</button>
+      </div>
+    </section>
+  </div>
+
+  <footer>
+    <p style="color:#8E8579">页面本身也可以滚动，用于验证“内层优先、外层兜底”。</p>
+    <button id="footer-btn">页面底部按钮</button>
+  </footer>
+
+  <div id="trace"></div>
+
+<script>
+(function () {
+  var trace = document.getElementById('trace');
+  function line(t) {
+    trace.textContent = t + "\n" + trace.textContent.split("\n").slice(0, 5).join("\n");
+  }
+
+  function fill(id, count) {
+    var box = document.getElementById(id);
+    for (var i = 0; i < count; ++i) {
+      var p = document.createElement('p');
+      p.textContent = "占位段落 " + (i + 1) + "：用于产生足够高度的内部滚动内容。";
+      box.appendChild(p);
+    }
+  }
+  fill('left-filler', 30);
+  fill('right-filler', 30);
+
+  ['scroller-left', 'scroller-right'].forEach(function (id) {
+    document.getElementById(id).addEventListener('scroll', function (e) {
+      var top = Math.round(e.target.scrollTop);
+      line(id + " scrollTop=" + top);
+      console.log("[FIXTURE] " + id + " scrollTop=" + top);
+    }, { passive: true });
+  });
+
+  window.addEventListener('scroll', function () {
+    var y = Math.round(window.scrollY);
+    line("page scrollY=" + y);
+    console.log("[FIXTURE] page scrollY=" + y);
+  }, { passive: true });
+
+  document.addEventListener('focusin', function (e) {
+    if (e.target && e.target.id)
+      console.log("[FIXTURE] focus=" + e.target.id);
+  });
+})();
+</script>
+</body>
+</html>

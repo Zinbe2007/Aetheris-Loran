@@ -1,0 +1,35 @@
+[Unit]
+Description=Aetheris Read-only System Information Service
+After=dbus.service local-fs.target
+Requires=dbus.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/aetheris-system-info serve --config /etc/aetheris/system-info.toml
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=7s
+User=aetheris-system-info
+Group=aetheris-system-info
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target

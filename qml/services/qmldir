@@ -1,0 +1,14 @@
+module services
+AppService 1.0 AppService.qml
+GamepadService 1.0 GamepadService.qml
+FocusManager 1.0 FocusManager.qml
+InputService 1.0 InputService.qml
+SystemService 1.0 SystemService.qml
+ShellInterface 1.0 ShellInterface.qml
+MediaService 1.0 MediaService.qml
+MusicService 1.0 MusicService.qml
+FileService 1.0 FileService.qml
+singleton NotificationCenter 1.0 NotificationCenter.qml
+singleton FeatureStatus 1.0 FeatureStatus.qml
+singleton WeatherService 1.0 WeatherService.qml
+singleton TaskManager 1.0 TaskManager.qml

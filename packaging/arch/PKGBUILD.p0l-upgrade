@@ -1,0 +1,101 @@
+# =============================================================================
+# Aetheris 观澜 · Loran — Arch Linux local source package
+# =============================================================================
+# 用途：在项目仓库内直接构建/安装 Arch 原生包（不依赖 Debian dpkg）：
+#
+#   cd packaging/arch
+#   makepkg -f
+#   sudo pacman -U aetheris-loran-0.9.0alpha1-1-x86_64.pkg.tar.zst
+#
+# 说明：
+#   - 这是开发机/目标机器使用的本地源码包，build() 直接引用仓库工作区
+#     ($startdir/../..)，适合 P0-L/P0-M 本地安装验证；
+#   - 正式发布必须改为带 source=()/sha256sums=() 的不可变源码 tarball
+#     （见 packaging/arch/README.md 的 release 说明），不能把本地源码包
+#     直接作为公开发布物。
+# =============================================================================
+
+pkgname=aetheris-loran
+pkgver=0.9.0alpha1
+pkgrel=2
+pkgdesc="Aetheris 观澜 · Loran - 10-Foot 大屏智能终端 Shell (Wayland)"
+arch=('x86_64')
+url="https://github.com/Zinbe2007/Aetheris-Loran"
+# 仓库当前尚无根 LICENSE（P4-4 技术债）；不虚标为某个开源协议。
+license=('custom')
+install=aetheris-loran.install
+backup=('etc/aetheris/system-info.toml' 'etc/aetheris/aetheris.toml' 'etc/sddm.conf.d/90-aetheris.conf')
+
+# 运行时依赖：Wayland 核心。禁止出现 xorg-xwayland / openbox / wmctrl /
+# xdotool / xorg-xrandr / xorg-xset。libX11/libxcb 可能由 Qt/WebEngine/mpv/
+# labwc 间接拉入，不等于 XWayland 依赖。
+depends=(
+    'qt6-base'
+    'qt6-declarative'
+    'qt6-multimedia'
+    'qt6-multimedia-ffmpeg'
+    'qt6-webengine'
+    'qt6-webchannel'
+    'qt6-svg'
+    'qt6-wayland'
+    'mpv'
+    'ffmpeg'
+    'nodejs'
+    'libpulse'
+    'pipewire-pulse'
+    'wireplumber'
+    'networkmanager'
+    'dbus'
+    'polkit'
+    'udisks2'
+    'desktop-file-utils'
+    'labwc'
+    'wayland'
+    'wlr-randr'
+    'xdg-utils'
+    'hicolor-icon-theme'
+    'fcitx5'
+    'fcitx5-chinese-addons'
+    'fcitx5-qt'
+    'fcitx5-gtk'
+)
+makedepends=(
+    'cmake'
+    'ninja'
+    'gcc'
+    'pkgconf'
+    'git'
+    'qt6-base'
+    'qt6-declarative'
+    'qt6-webengine'
+    'qt6-multimedia'
+    'qt6-svg'
+    'qt6-webchannel'
+)
+optdepends=(
+    'chromium: 系统浏览器默认 Chromium 内核'
+    'chromium: 浏览器与可选外部插件运行时'
+    'xdg-desktop-portal-wlr: labwc 下截图/录屏 portal'
+    'noto-fonts-cjk: 中文界面字体'
+    'ffmpegthumbnailer: 视频缩略图'
+)
+source=()
+sha256sums=()
+
+build() {
+    local root="$startdir/../.."
+    cmake -S "$root" -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DAETHERIS_ENABLE_WEBENGINE=ON \
+        -DBUILD_TESTING=OFF
+    cmake --build build
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install build --prefix /usr
+
+    # 根目录暂未提供 LICENSE；先安装一份来源说明，避免包内完全缺失。
+    install -Dm0644 "$startdir/README.md" \
+        "$pkgdir/usr/share/doc/$pkgname/PACKAGING.md"
+}

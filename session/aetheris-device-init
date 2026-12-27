@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Aetheris 观澜 · Loran — 通用冷启动设备事件重放与就绪等待
+# =============================================================================
+# 用途：在极简 Wayland/TV 会话启动前执行一次非破坏性的设备事件重放，
+#       补齐缺少完整桌面环境初始化时的冷启动竞态空缺（input/usb/sound/block）。
+# 约束：不针对特定 VID:PID 硬编码，不卸载/重置任何驱动，非 root 时安全降级。
+# =============================================================================
+set -uo pipefail
+
+if ! command -v udevadm >/dev/null 2>&1; then
+    exit 0
+fi
+
+# 仅在 udev 控制 socket 存在时执行（跳过离线 chroot/容器）。
+if [ ! -e /run/udev/control ]; then
+    exit 0
+fi
+
+# 先等待内核冷启动初始队列落盘。
+udevadm settle --timeout=10 2>/dev/null || true
+
+# 仅具权时重放 change 事件；非特权会话调用时不报错退出。
+if [ "$(id -u)" -eq 0 ]; then
+    udevadm trigger --action=change \
+        --subsystem-match=input \
+        --subsystem-match=usb \
+        --subsystem-match=sound \
+        --subsystem-match=block \
+        2>/dev/null || true
+
+    # 若存在 hidraw / cec 子系统，也一并补齐 ACL/属性标签。
+    for extra_subsys in hidraw cec; do
+        if [ -d "/sys/class/$extra_subsys" ] || [ -d "/sys/bus/$extra_subsys" ]; then
+            udevadm trigger --action=change --subsystem-match="$extra_subsys" 2>/dev/null || true
+        fi
+    done
+
+    udevadm settle --timeout=10 2>/dev/null || true
+fi
+
+exit 0

@@ -1,0 +1,132 @@
+<?xml version="1.0"?>
+<!--
+  Aetheris 观澜 · Loran — labwc 会话配置（P0-K Spike）
+  ==========================================================================
+  目标：
+  1. 纯 Wayland；不启动 Xwayland（xwaylandPersistence=no，且会话不拉 X11 客户端）；
+  2. Shell 全屏、无装饰、不进入任务栏；
+  3. 外部应用默认获得焦点，退出后由 labwc 恢复上一个焦点；
+  4. 单工作区、无动画，保持大屏终端语义。
+
+  注意：
+  - labwc 没有 Openbox 的 layer=below。Shell 的“底层”由客户端全屏 +
+    labwc 的焦点顺序实现；外部应用是普通 toplevel，覆盖全屏 Shell。
+  - 本文件是 spike 配置，产品化前需逐项验证焦点/层级行为。
+-->
+<labwc_config>
+
+  <core>
+    <decoration>server</decoration>
+    <gap>0</gap>
+    <adaptiveSync>no</adaptiveSync>
+    <allowTearing>no</allowTearing>
+    <autoEnableOutputs>yes</autoEnableOutputs>
+    <reuseOutputMode>yes</reuseOutputMode>
+    <xwaylandPersistence>no</xwaylandPersistence>
+    <primarySelection>yes</primarySelection>
+  </core>
+
+  <focus>
+    <followMouse>no</followMouse>
+    <raiseOnFocus>yes</raiseOnFocus>
+  </focus>
+
+  <placement>
+    <policy>center</policy>
+  </placement>
+
+  <theme>
+    <!-- 不再引用 Openbox 的 Clearlooks 主题；使用 labwc 自带默认主题。
+         Aetheris Shell 自身负责大屏视觉，labwc 只负责外部应用装饰。 -->
+    <cornerRadius>0</cornerRadius>
+  </theme>
+
+  <desktops>
+    <number>1</number>
+    <names>
+      <name>Aetheris</name>
+    </names>
+  </desktops>
+
+  <keyboard>
+    <!-- 全局多任务控制中心（最高优先级层）：Alt+Tab / Win+Tab / F2
+         进入前由合成器立即执行 HideCursor（labwc >= 0.8.4），清理上一应用的
+         wl_pointer.set_cursor 残留；后续真实鼠标移动可自动恢复显示。 -->
+    <keybind key="A-Tab">
+      <action name="HideCursor"/>
+      <action name="Execute" command="appAetherisLoran --toggle-task-switcher"/>
+    </keybind>
+    <keybind key="W-Tab">
+      <action name="HideCursor"/>
+      <action name="Execute" command="appAetherisLoran --toggle-task-switcher"/>
+    </keybind>
+    <keybind key="F2">
+      <action name="HideCursor"/>
+      <action name="Execute" command="appAetherisLoran --toggle-task-switcher"/>
+    </keybind>
+    <!-- 全局独立音量调节：仅通过独立轻量悬浮 OSD 提示，绝不打开多任务或抢焦点 -->
+    <keybind key="XF86AudioRaiseVolume">
+      <action name="Execute" command="appAetherisLoran --volume-up"/>
+    </keybind>
+    <keybind key="XF86AudioLowerVolume">
+      <action name="Execute" command="appAetherisLoran --volume-down"/>
+    </keybind>
+    <keybind key="XF86AudioMute">
+      <action name="Execute" command="appAetherisLoran --toggle-mute"/>
+    </keybind>
+    <!-- 专用物理电源键：壳层外唯一直接打开电源菜单的按键路径 -->
+    <keybind key="XF86PowerOff">
+      <action name="HideCursor"/>
+      <action name="Execute" command="appAetherisLoran --power-menu"/>
+    </keybind>
+    <!-- 快速返回 Aetheris 主页并恢复底部操作提示栏 -->
+    <keybind key="W-h">
+      <action name="HideCursor"/>
+      <action name="Execute" command="appAetherisLoran --show-home"/>
+    </keybind>
+    <!-- 调试/应急：关闭前台应用；Ctrl+Alt+Backspace 退出会话。 -->
+    <keybind key="A-F4">
+      <action name="Close"/>
+    </keybind>
+    <keybind key="C-A-BackSpace">
+      <action name="Exit"/>
+    </keybind>
+  </keyboard>
+
+  <windowRules>
+    <!-- 1. 第三方普通窗口：强制移除服务端装饰并默认铺满可用屏幕区域
+            （使用 Maximize 而非 Fullscreen，以便自动避让 layer-shell 底栏 exclusiveZone；
+              直通模式隐藏底栏并释放 exclusiveZone 后自动吃满 100% 屏幕）。 -->
+    <windowRule identifier="*" type="normal" serverDecoration="no">
+      <action name="Maximize"/>
+    </windowRule>
+
+    <!-- 2. 小型弹窗 / 系统认证框 / 文件选择器：放行居中显示、保持固有尺寸并避免拉伸变形。 -->
+    <windowRule identifier="*" type="dialog" serverDecoration="yes">
+      <action name="UnMaximize"/>
+      <action name="AutoPlace" policy="center"/>
+    </windowRule>
+    <windowRule identifier="org.gnupg.pinentry-*" serverDecoration="yes">
+      <action name="UnMaximize"/>
+      <action name="AutoPlace" policy="center"/>
+    </windowRule>
+    <windowRule identifier="xdg-desktop-portal*" serverDecoration="yes">
+      <action name="UnMaximize"/>
+      <action name="AutoPlace" policy="center"/>
+    </windowRule>
+
+    <!-- 3. Aetheris Shell：Qt Wayland app_id 固定为 appAetherisLoran，排除出任务栏/foreign-toplevel 与 Alt-Tab。 -->
+    <windowRule identifier="appAetherisLoran" serverDecoration="no" skipTaskbar="yes" skipWindowSwitcher="yes"/>
+    <!-- 兼容以 Aetheris 为 app_id 的旧/包装启动方式。 -->
+    <windowRule identifier="Aetheris" serverDecoration="no" skipTaskbar="yes" skipWindowSwitcher="yes"/>
+    <!-- Aetheris 底部操作提示栏 layer-shell / 辅助浮层（兜底）。 -->
+    <windowRule identifier="aetheris-action-bar" serverDecoration="no" skipTaskbar="yes" skipWindowSwitcher="yes"/>
+    <!-- Aetheris 全局系统/电源菜单 layer-shell (LayerOverlay + KeyboardInteractivityExclusive，兜底防止误套用最大化/全屏规则)。 -->
+    <windowRule identifier="aetheris-power-menu" serverDecoration="no" skipTaskbar="yes" skipWindowSwitcher="yes"/>
+    <!-- Aetheris 大屏后台多任务切换器 layer-shell (LayerOverlay + KeyboardInteractivityExclusive)。 -->
+    <windowRule identifier="aetheris-task-switcher" serverDecoration="no" skipTaskbar="yes" skipWindowSwitcher="yes"/>
+    <!-- Aetheris 全局独立音量悬浮 OSD layer-shell (LayerOverlay + KeyboardInteractivityNone，绝不抢焦点)。 -->
+    <windowRule identifier="aetheris-volume-osd" serverDecoration="no" skipTaskbar="yes" skipWindowSwitcher="yes"/>
+  </windowRules>
+
+</labwc_config>

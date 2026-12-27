@@ -1,0 +1,17 @@
+[Unit]
+Description=Aetheris Plugin Host Service
+Documentation=file:///usr/share/doc/aetheris/plugins/README.md
+PartOf=graphical-session.target
+After=dbus.service local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/aetheris-plugin-host run
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=5
+KillMode=mixed
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=graphical-session.target default.target

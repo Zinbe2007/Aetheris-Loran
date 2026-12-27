@@ -1,0 +1,60 @@
+# ==============================================================================
+# Aetheris 观澜 · Loran - Git 忽略规则
+# ==============================================================================
+
+# Rust 构建产物
+target/
+/target/
+
+# CMake / Qt / C++ 构建产物
+build/
+build-*/
+dist/
+bin/
+*.o
+*.a
+*.so
+*.so.*
+*.qmlc
+*.jsc
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+
+# Arch / makepkg 打包产物
+packaging/arch/src/
+packaging/arch/pkg/
+*.pkg.tar.*
+*.pkg.tar.zst
+*.pkg.tar.zst.sha256
+*.tar.gz
+
+# 临时、日志、缓存与环境文件
+*.log
+*.tmp
+*.bak
+*.orig
+*.out
+*.swp
+*.pid
+*~
+.env
+.env.*
+*.pem
+*.key
+__pycache__/
+*.py[cod]
+node_modules/
+.DS_Store
+.vscode/
+.idea/
+.obsidian/
+
+# 本地调试/运行产物与大体积设计素材
+.spike/
+.r/
+temp_*.qml
+tests/screenshots/
+screenshots/
+design/

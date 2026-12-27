@@ -1,0 +1,30 @@
+[package]
+name = "aetheris-plugin-host"
+description = "Aetheris plugin supervisor, compatibility layer, archive installer and D-Bus/IPC service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+aetheris-plugin-protocol.workspace = true
+flate2.workspace = true
+hex.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+aetheris-plugin-sdk.workspace = true
+tempfile = "3"

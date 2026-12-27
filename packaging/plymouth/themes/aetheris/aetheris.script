@@ -1,0 +1,161 @@
+# Aetheris pure-black Mac-inspired silent boot theme
+# - Background: pure black (#000000) to match UEFI firmware seamlessly
+# - Logo: uses active-logo.png (motherboard UEFI BGRT logo when booted via UEFI
+#         with valid BGRT, otherwise the Aetheris blue ribbon vector logo)
+# - Indicator: slim rounded capsule progress bar ONLY (no spinner, no dots)
+
+Window.SetBackgroundTopColor(0.0, 0.0, 0.0);
+Window.SetBackgroundBottomColor(0.0, 0.0, 0.0);
+
+screen.x = Window.GetX();
+screen.y = Window.GetY();
+screen.w = Window.GetWidth();
+screen.h = Window.GetHeight();
+
+# Load active logo (BGRT image on UEFI systems, or Aetheris vector icon fallback)
+logo.image = Image("active-logo.png");
+if (!logo.image || logo.image.GetWidth() <= 0) {
+    logo.image = Image("logo.png");
+}
+logo.sprite = Sprite(logo.image);
+logo.w = logo.image.GetWidth();
+logo.h = logo.image.GetHeight();
+
+# Center horizontally; match standard UEFI firmware optical center (zero jump from BGRT)
+logo.x = screen.x + (screen.w - logo.w) / 2;
+logo.y = screen.y + (screen.h - logo.h) / 2;
+logo.sprite.SetPosition(logo.x, logo.y, 10);
+logo.sprite.SetOpacity(1);
+
+# Slim Mac-style white capsule progress bar ONLY
+bar.bg_image = Image("progress-bg.png");
+bar.fg_image = Image("progress-fg.png");
+bar.w = bar.bg_image.GetWidth();
+bar.h = bar.bg_image.GetHeight();
+bar.x = screen.x + (screen.w - bar.w) / 2;
+
+# Place bar cleanly in lower third (Mac-style breathing room beneath the logo)
+min_bar_y = logo.y + logo.h + Math.Int(screen.h * 0.08);
+opt_bar_y = screen.y + Math.Int(screen.h * 0.72);
+if (opt_bar_y > min_bar_y) {
+    bar.y = opt_bar_y;
+} else {
+    bar.y = min_bar_y;
+}
+
+bar.bg_sprite = Sprite(bar.bg_image);
+bar.bg_sprite.SetPosition(bar.x, bar.y, 10);
+bar.fg_sprite = Sprite();
+bar.fg_sprite.SetPosition(bar.x, bar.y, 11);
+
+global.progress = 0.02;
+global.target_progress = 0.06;
+global.tick = 0;
+global.finishing = 0;
+
+fun draw_bar(fraction) {
+    if (fraction < 0.02) fraction = 0.02;
+    if (fraction > 1.0) fraction = 1.0;
+    fill_w = Math.Int(bar.w * fraction);
+    if (fill_w < 4) fill_w = 4;
+    bar.fg_sprite.SetImage(bar.fg_image.Crop(0, 0, fill_w, bar.h));
+}
+
+draw_bar(global.progress);
+
+# Smooth ease-out interpolation (~50 Hz refresh)
+fun refresh_callback() {
+    global.tick++;
+    if (global.finishing == 1) {
+        diff = 1.0 - global.progress;
+        global.progress = global.progress + diff * 0.35;
+        if (global.progress > 0.995) global.progress = 1.0;
+        draw_bar(global.progress);
+        return;
+    }
+    # Gentle asymptotic progress floor so bar feels alive even on fast NVMe/VM boots
+    if (global.target_progress < 0.88 && (global.tick % 4) == 0) {
+        remaining = 0.90 - global.target_progress;
+        global.target_progress = global.target_progress + remaining * 0.018;
+    }
+    delta = global.target_progress - global.progress;
+    if (delta > 0.001) {
+        global.progress = global.progress + delta * 0.14;
+        draw_bar(global.progress);
+    }
+}
+Plymouth.SetRefreshFunction(refresh_callback);
+
+fun boot_progress_callback(duration, progress) {
+    if (progress > global.target_progress) {
+        global.target_progress = progress;
+    }
+}
+Plymouth.SetBootProgressFunction(boot_progress_callback);
+
+# Minimal LUKS / passphrase dialog fallback (dark theme, unobtrusive)
+global.dialog = null;
+
+fun dialog_setup() {
+    box.image = Image("prompt-box.png");
+    box.sprite = Sprite(box.image);
+    box.x = screen.x + (screen.w - box.image.GetWidth()) / 2;
+    box.y = bar.y + 28;
+    box.sprite.SetPosition(box.x, box.y, 15);
+    global.dialog.box = box;
+    global.dialog.bullet_image = Image("bullet.png");
+    global.dialog.bullets = [];
+    global.dialog.prompt_sprite = Sprite();
+}
+
+fun dialog_opacity(opacity) {
+    if (global.dialog) {
+        global.dialog.box.sprite.SetOpacity(opacity);
+        global.dialog.prompt_sprite.SetOpacity(opacity);
+        for (i = 0; global.dialog.bullets[i]; i++) {
+            global.dialog.bullets[i].SetOpacity(opacity);
+        }
+    }
+}
+
+fun display_normal_callback() {
+    dialog_opacity(0);
+}
+
+fun display_password_callback(prompt, bullets) {
+    if (!global.dialog) dialog_setup();
+    prompt_img = Image.Text(prompt, 0.90, 0.90, 0.92, 1.0);
+    global.dialog.prompt_sprite.SetImage(prompt_img);
+    global.dialog.prompt_sprite.SetPosition(
+        screen.x + (screen.w - prompt_img.GetWidth()) / 2,
+        global.dialog.box.y - 24,
+        16
+    );
+    dialog_opacity(1);
+    for (i = 0; global.dialog.bullets[i] || i < bullets; i++) {
+        if (!global.dialog.bullets[i]) {
+            global.dialog.bullets[i] = Sprite(global.dialog.bullet_image);
+            bx = global.dialog.box.x + 14 + i * 14;
+            by = global.dialog.box.y + (global.dialog.box.image.GetHeight() - global.dialog.bullet_image.GetHeight()) / 2;
+            global.dialog.bullets[i].SetPosition(bx, by, 17);
+        }
+        if (i < bullets) {
+            global.dialog.bullets[i].SetOpacity(1);
+        } else {
+            global.dialog.bullets[i].SetOpacity(0);
+        }
+    }
+}
+
+Plymouth.SetDisplayNormalFunction(display_normal_callback);
+Plymouth.SetDisplayPasswordFunction(display_password_callback);
+
+# Keep normal boot silent (no systemd text messages cluttering the logo)
+fun message_callback(text) {}
+Plymouth.SetMessageFunction(message_callback);
+
+fun quit_callback() {
+    global.finishing = 1;
+    draw_bar(1.0);
+}
+Plymouth.SetQuitFunction(quit_callback);

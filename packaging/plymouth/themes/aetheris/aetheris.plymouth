@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Aetheris
+Description=Aetheris pure-black silent boot theme (UEFI BGRT logo or Aetheris vector icon, progress bar only)
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/aetheris
+ScriptFile=/usr/share/plymouth/themes/aetheris/aetheris.script
