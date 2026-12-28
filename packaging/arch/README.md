@@ -68,5 +68,3 @@ aetheris-plugin-host info
 `aetheris-platform-probe` 与 `aetheris-input-daemon` 随本包安装至 `/usr/bin/`，分别提供框架无关的纯 Rust 电源待机能力探测、渲染器与内存探测、显示模式探测、损坏媒体预检与目录权限校验，以及 evdev 输入热插拔/分类/死区/单源去重与串行音频静音/音量控制队列。
 
 在线音乐、WebDAV 及示例 mock 插件默认不预装、不启用。
-
-包结构验证不等于完整物理硬件验收。真机发版前需完成核显/独显硬解、物理外设、HDMI-CEC 与真实挂起冒烟测试。

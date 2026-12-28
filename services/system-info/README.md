@@ -99,4 +99,3 @@ python3 services/system-info/validate-service.py \
 脚本启动真实私有 `dbus-daemon` 与真实服务进程，检查启动、真实快照、CPU 采样、
 SIGTERM、强制终止后重新启动、错误配置退出码、RSS 与空闲 CPU，默认长稳 5 分钟。
 Qt/QML 集成验证见 [`AETHERIS-RUST-INTEGRATION-VALIDATION.md`](../../docs/testing/AETHERIS-RUST-INTEGRATION-VALIDATION.md)。
-进程级验证**不**代替 systemd 自动恢复、真实重启和目标硬件验收。

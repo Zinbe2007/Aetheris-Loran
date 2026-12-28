@@ -91,7 +91,6 @@ renderer_fallback=off
 
 - `pixman` 是 labwc/wlroots 的软件合成；Qt Quick/WebEngine 仍有自己的 EGL/llvmpipe
   路径。验收必须同时检查真实 Shell 页面，不能只看 socket。
-- 物理 GPU/EGL/4K、Vulkan 成功、运行期 labwc 崩溃恢复不在 D-02 范围。
 - 无 `/dev/dri` 时 standalone 无法创建 DRM 输出；应使用嵌套/headless 测试或明确报错。
 - labwc 没有 Openbox 的 `layer=below`；Shell 的“底层”依赖客户端全屏 + 焦点顺序。
 - 无 DBus/IPC：外部窗口枚举/激活需 `wlr-foreign-toplevel-management`/`xdg-activation`。

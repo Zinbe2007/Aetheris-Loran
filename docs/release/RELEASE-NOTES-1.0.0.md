@@ -44,15 +44,3 @@ sudo pacman -U aetheris-loran-0.10.0-1-x86_64.pkg.tar.zst
 ```
 
 卸载请使用 `sudo pacman -R aetheris-loran`，避免使用 `pacman -Rsc` 误删共享依赖。
-
-## 已知限制与待实机反馈项（未经物理真机验证）
-
-当前无多余物理测试机，以下项目严格标注为“未经物理真机验证”，将在后续真机环境或用户反馈中持续跟踪：
-
-- `llvmpipe` 以外的物理 GPU（Intel / AMD / NVIDIA）硬件视频解码（VA-API / VDPAU / NVDEC）表现与功耗。
-- HDMI-CEC 联动与电源/音量协同控制。
-- 物理机 S3 / `s2idle` 休眠挂起与唤醒稳定性（虚拟机下已通过 `aetheris-platform-probe` 主动拦截 `s2idle`）。
-- 真实无线网卡（Wi-Fi）扫描、漫游与连接表现（当前已从代码核实扫描为纯异步 `nmcli`，不阻塞输入线程）。
-- 实体红外遥控器、蓝牙手柄手感及多品牌大屏显示器的过扫描与色彩表现。
-- 补充说明：默认不预装家庭多用户、在线音乐与 WebDAV 插件，需按需另行安装启用。
-- MiSans 为小米专有授权字体，可撤销且禁止单独提取或二次改编；设置页已内置完整授权说明。
