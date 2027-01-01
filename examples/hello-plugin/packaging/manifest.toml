@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "hello-plugin"
 name = "示例插件"
-version = "1.0.0"
+version = "1.1.0"
 description = "系统自带示例插件（事件、状态与日志演示）"
 author = "Aetheris Team"
 license = "GPL-3.0-or-later"

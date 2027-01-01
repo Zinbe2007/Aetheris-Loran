@@ -14,10 +14,10 @@ class PackageContract(unittest.TestCase):
         cmake = (ROOT / "CMakeLists.txt").read_text()
         cargo = (ROOT / "Cargo.toml").read_text()
         pkgbuild = (ROOT / "packaging/arch/PKGBUILD").read_text()
-        self.assertIn("VERSION 1.0.0", cmake)
-        self.assertIn('AETHERIS_VERSION_STRING "1.0.0"', cmake)
-        self.assertIn('version = "1.0.0"', cargo)
-        self.assertIn("pkgver=1.0.0", pkgbuild)
+        self.assertIn("VERSION 1.1.0", cmake)
+        self.assertIn('AETHERIS_VERSION_STRING "1.1.0"', cmake)
+        self.assertIn('version = "1.1.0"', cargo)
+        self.assertIn("pkgver=1.1.0", pkgbuild)
         self.assertIn("pkgrel=1", pkgbuild)
         self.assertIn("AETHERIS_PLATFORM_PROBE_BINARY", pkgbuild)
         self.assertIn("AETHERIS_INPUT_DAEMON_BINARY", pkgbuild)
@@ -59,7 +59,7 @@ class PackageContract(unittest.TestCase):
         self.assertNotRegex(listing, r"(^|/)target/")
         self.assertNotRegex(listing, r"(^|/)\.git/")
         metadata = subprocess.check_output(["pacman", "-Qip", str(package)], text=True)
-        self.assertIn("1.0.0-1", metadata)
+        self.assertIn("1.1.0-1", metadata)
 
 
 if __name__ == "__main__":

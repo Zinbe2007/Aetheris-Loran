@@ -263,7 +263,7 @@ FocusScope {
     function updateCurrentVersion() {
         if (updateService && updateService.currentVersion && String(updateService.currentVersion).length > 0)
             return String(updateService.currentVersion)
-        return (typeof AetherisVersion !== "undefined") ? String(AetherisVersion) : "1.0.0"
+        return (typeof AetherisVersion !== "undefined") ? String(AetherisVersion) : "1.1.0"
     }
 
     function formatUpdateBytes(bytes) {

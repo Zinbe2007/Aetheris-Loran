@@ -18,8 +18,8 @@
 # =============================================================================
 
 pkgname=aetheris-loran
-pkgver=1.0.0
-pkgrel=12
+pkgver=1.1.0
+pkgrel=1
 pkgdesc="Aetheris 观澜 · Loran - 10-Foot 大屏智能终端 Shell (Wayland)"
 arch=('x86_64')
 url="https://github.com/Zinbe2007/Aetheris-Loran"
@@ -53,7 +53,8 @@ depends=(
     'labwc'
     'wayland'
     'layer-shell-qt'
-    # SDDM 回退登录界面：Wayland greeter 需要 weston kiosk；Qt5 greeter 运行时。
+    # SDDM 登录管理器与回退界面：Wayland greeter 需要 weston kiosk；Qt5 greeter 运行时。
+    'sddm'
     'weston'
     'qt5-quickcontrols'
     'qt5-graphicaleffects'

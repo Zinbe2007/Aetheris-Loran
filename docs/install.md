@@ -33,7 +33,7 @@ sudo pacman -Syu --needed \
   qt6-webengine qt6-webchannel qt6-svg qt6-wayland \
   mpv ffmpeg libpulse pipewire-pulse wireplumber \
   networkmanager dbus polkit udisks2 desktop-file-utils \
-  labwc wayland layer-shell-qt weston \
+  labwc wayland layer-shell-qt sddm weston \
   qt5-quickcontrols qt5-graphicaleffects qt5-svg \
   wlr-randr xdg-utils hicolor-icon-theme adwaita-cursors \
   fcitx5 fcitx5-chinese-addons fcitx5-qt fcitx5-gtk \
@@ -96,12 +96,12 @@ cd Aetheris-Loran
 
 ### 方式一：本地工作区打包（`packaging/arch/PKGBUILD`）
 
-当前 [`packaging/arch/PKGBUILD`](../packaging/arch/PKGBUILD) 的版本为 `pkgver=1.0.0`、`pkgrel=12`，直接从仓库工作区构建全部 Rust 二进制与 Qt 6 主程序：
+当前 [`packaging/arch/PKGBUILD`](../packaging/arch/PKGBUILD) 的版本为 `pkgver=1.1.0`、`pkgrel=1`，直接从仓库工作区构建全部 Rust 二进制与 Qt 6 主程序：
 
 ```bash
 cd packaging/arch
 makepkg -f
-sudo pacman -U aetheris-loran-1.0.0-12-x86_64.pkg.tar.zst
+sudo pacman -U aetheris-loran-1.1.0-1-x86_64.pkg.tar.zst
 ```
 
 若仅需在当前机器完成打包并自动安装依赖，也可以执行：
@@ -119,18 +119,18 @@ makepkg -si
 [`packaging/arch/build-release.sh`](../packaging/arch/build-release.sh) 会调用 [`make-source-tarball.sh`](../packaging/arch/make-source-tarball.sh) 从当前 Git `HEAD` 生成源码归档、计算并写入真实 `sha256sums`、注入 `AETHERIS_GIT_COMMIT`，再执行 `makepkg -f` 并产出 `SHA256SUMS`：
 
 ```bash
-packaging/arch/build-release.sh dist/release-1.0.0
-sudo pacman -U dist/release-1.0.0/aetheris-loran-*.pkg.tar.zst
+packaging/arch/build-release.sh dist/release-1.1.0
+sudo pacman -U dist/release-1.1.0/aetheris-loran-*.pkg.tar.zst
 ```
 
 如需透传参数给 `makepkg`（例如 `--nodeps`）：
 
 ```bash
-packaging/arch/build-release.sh dist/release-1.0.0 --nodeps
+packaging/arch/build-release.sh dist/release-1.1.0 --nodeps
 ```
 
-> [!WARNING]
-> 仓库当前 [`packaging/arch/PKGBUILD.release`](../packaging/arch/PKGBUILD.release)（`pkgver=1.0.0`、`pkgrel=1`）尚未与 `packaging/arch/PKGBUILD` 完全同步：前者目前未包含 `layer-shell-qt`、`weston`、`qt5-quickcontrols`、`qt5-graphicaleffects`、`qt5-svg`、`adwaita-cursors` 依赖项，也未传入 `-DAETHERIS_TERMINAL_DAEMON_BINARY`。需要完整依赖声明与内置终端守护进程打包时，优先使用 `packaging/arch/PKGBUILD`。
+> [!NOTE]
+> [`packaging/arch/PKGBUILD.release`](../packaging/arch/PKGBUILD.release) 已与 `packaging/arch/PKGBUILD` 同步（`pkgver=1.1.0`、`pkgrel=1`），包含完整依赖（含 `sddm`、`layer-shell-qt`、`weston`、`qt5-*`、`adwaita-cursors`）以及 `-DAETHERIS_TERMINAL_DAEMON_BINARY`。
 
 ### 方式三：本地源码编译与测试
 

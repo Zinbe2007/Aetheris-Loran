@@ -2,6 +2,13 @@
 
 所有面向发行版与开发者的重大变更记录于此文件。
 
+## [1.1.0] - 2027-01-01
+
+### 新增与改进
+- 新增一键交互式安装脚本 `install.sh`（支持 `curl -fsSL ... | bash` 与 `--local` 离线安装）：自动检测原生 TTY/UTF-8 环境与语言、Arch 系发行版、`x86_64` 架构、GPU/虚拟机环境与引导器；纯 Bash 可选组件/插件多选菜单；对接 GitHub Releases 自动拉取并校验 `.pkg.tar.zst` 与 `SHA256SUMS`/`.sha256`；完整对齐开机 Plymouth 动画、SDDM 自动登录、fontconfig 中文字体规则、系统/用户 systemd 服务及关机动画全链路。
+- 打包与语言契约完善：`packaging/arch/PKGBUILD` 与 `PKGBUILD.release` 同步并补充 `sddm`（`PKGBUILD.release` 补齐 `layer-shell-qt`、`weston`、`qt5-*`、`adwaita-cursors` 与 `-DAETHERIS_TERMINAL_DAEMON_BINARY`）；`aetheris-loran.install` 自动链接/清理 `/etc/fonts/conf.d/99-aetheris-zh-cn.conf`；`SystemService`（C++/QML）新增 `language` 持久化属性（`settings.ini` `[General]/language`，规范化为 `zh_CN` / `en_US`）。
+- 文档更新：新增英文版 `README.en.md` 并与 `README.md` 顶部互链，补充一键安装与离线安装说明；版本号统一升级至 `1.1.0`（Arch 包 `pkgver=1.1.0`, `pkgrel=1`）。
+
 ## [1.0.0] - 2026-12-26
 
 ### 正式版定版与关键修复

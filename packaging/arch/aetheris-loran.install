@@ -1,4 +1,21 @@
-# Aetheris package hooks: cache refresh, systemd reload, and reversible silent boot.
+# Aetheris package hooks: fontconfig, cache refresh, systemd reload, and reversible silent boot.
+_link_fontconfig() {
+    local src="/usr/share/aetheris/fontconfig/99-aetheris-zh-cn.conf"
+    local dst="/etc/fonts/conf.d/99-aetheris-zh-cn.conf"
+    if [ -f "$src" ] && [ ! -e "$dst" ] && [ ! -L "$dst" ]; then
+        mkdir -p /etc/fonts/conf.d
+        ln -s "$src" "$dst" 2>/dev/null || true
+    fi
+}
+
+_unlink_fontconfig() {
+    local src="/usr/share/aetheris/fontconfig/99-aetheris-zh-cn.conf"
+    local dst="/etc/fonts/conf.d/99-aetheris-zh-cn.conf"
+    if [ -L "$dst" ] && [ "$(readlink "$dst" 2>/dev/null || true)" = "$src" ]; then
+        rm -f "$dst" 2>/dev/null || true
+    fi
+}
+
 _update_caches() {
     command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications 2>/dev/null || true
     command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
@@ -56,6 +73,7 @@ _restore_silent_boot() {
 }
 
 post_install() {
+    _link_fontconfig
     _update_caches
     _reload_services
     _reload_udev
@@ -63,6 +81,7 @@ post_install() {
 }
 
 post_upgrade() {
+    _link_fontconfig
     _update_caches
     _reload_services
     _reload_udev
@@ -75,6 +94,7 @@ pre_remove() {
 }
 
 post_remove() {
+    _unlink_fontconfig
     _update_caches
     command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload 2>/dev/null || true
     command -v udevadm >/dev/null 2>&1 && [ -e /run/udev/control ] && udevadm control --reload-rules >/dev/null 2>&1 || true

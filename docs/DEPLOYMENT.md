@@ -31,7 +31,7 @@ sudo pacman -Syu --needed \
   qt6-webengine qt6-webchannel qt6-svg qt6-wayland \
   mpv ffmpeg libpulse pipewire-pulse wireplumber \
   networkmanager dbus polkit udisks2 desktop-file-utils \
-  labwc wayland layer-shell-qt weston \
+  labwc wayland layer-shell-qt sddm weston \
   qt5-quickcontrols qt5-graphicaleffects qt5-svg \
   wlr-randr xdg-utils hicolor-icon-theme adwaita-cursors \
   fcitx5 fcitx5-chinese-addons fcitx5-qt fcitx5-gtk \
@@ -84,8 +84,8 @@ makepkg -si
 #### A2. 基于不可变源码 Tarball 的发布构建
 
 ```bash
-packaging/arch/build-release.sh dist/release-1.0.0
-sudo pacman -U dist/release-1.0.0/aetheris-loran-*.pkg.tar.zst
+packaging/arch/build-release.sh dist/release-1.1.0
+sudo pacman -U dist/release-1.1.0/aetheris-loran-*.pkg.tar.zst
 ```
 
 安装钩子 [`packaging/arch/aetheris-loran.install`](../packaging/arch/aetheris-loran.install) 会自动完成以下动作：

@@ -14,7 +14,7 @@
 # =============================================================================
 
 pkgname=aetheris-loran
-pkgver=1.0.0
+pkgver=1.1.0
 pkgrel=1
 pkgdesc="Aetheris 观澜 · Loran - 10-Foot 大屏智能终端 Shell (Wayland)"
 arch=('x86_64')
@@ -44,9 +44,17 @@ depends=(
     'desktop-file-utils'
     'labwc'
     'wayland'
+    'layer-shell-qt'
+    # SDDM 登录管理器与回退界面：Wayland greeter 需要 weston kiosk；Qt5 greeter 运行时。
+    'sddm'
+    'weston'
+    'qt5-quickcontrols'
+    'qt5-graphicaleffects'
+    'qt5-svg'
     'wlr-randr'
     'xdg-utils'
     'hicolor-icon-theme'
+    'adwaita-cursors'
     'fcitx5'
     'fcitx5-chinese-addons'
     'fcitx5-qt'
@@ -67,6 +75,8 @@ makedepends=(
     'qt6-multimedia'
     'qt6-svg'
     'qt6-webchannel'
+    'layer-shell-qt'
+    'wayland'
     'libsodium'
     'acl'
 )
@@ -96,6 +106,7 @@ build() {
         -DAETHERIS_PLUGIN_HOST_BINARY="$srcdir/cargo-target/release/aetheris-plugin-host" \
         -DAETHERIS_PLATFORM_PROBE_BINARY="$srcdir/cargo-target/release/aetheris-platform-probe" \
         -DAETHERIS_INPUT_DAEMON_BINARY="$srcdir/cargo-target/release/aetheris-input-daemon" \
+        -DAETHERIS_TERMINAL_DAEMON_BINARY="$srcdir/cargo-target/release/aetheris-terminal-daemon" \
         -DAETHERIS_UPDATE_BINARY="$srcdir/cargo-target/release/aetheris-update" \
         -DAETHERIS_HELLO_PLUGIN_BINARY="$srcdir/cargo-target/release/aetheris-hello-plugin" \
         -DBUILD_TESTING=OFF

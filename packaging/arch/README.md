@@ -1,15 +1,15 @@
-# Aetheris 1.0.0 Arch Linux 软件包
+# Aetheris 1.1.0 Arch Linux 软件包
 
-交付对象是 Wayland Shell 软件包（CMake 主版本 `1.0.0`，Cargo workspace `1.0.0`，Arch 包版本 `1.0.0`）。完整部署与服务启用教程请参阅 [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md)。
+交付对象是 Wayland Shell 软件包（CMake 主版本 `1.1.0`，Cargo workspace `1.1.0`，Arch 包版本 `1.1.0`）。完整部署与服务启用教程请参阅 [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md)。
 
 ## 构建
 
 推荐从已提交源码生成不可变 tarball：
 
 ```bash
-packaging/arch/build-release.sh dist/release-1.0.0
+packaging/arch/build-release.sh dist/release-1.1.0
 # 仅构建机缺少运行时依赖、但依赖已由目标系统提供时：
-packaging/arch/build-release.sh dist/release-1.0.0 --nodeps
+packaging/arch/build-release.sh dist/release-1.1.0 --nodeps
 ```
 
 脚本从 HEAD 生成 tarball、写入真实 SHA256、注入提交号、调用 makepkg，并生成 `SHA256SUMS`。
@@ -21,7 +21,7 @@ packaging/arch/build-release.sh dist/release-1.0.0 --nodeps
 ## 安装、升级与卸载
 
 ```bash
-sudo pacman -U aetheris-loran-1.0.0-1-x86_64.pkg.tar.zst
+sudo pacman -U aetheris-loran-1.1.0-1-x86_64.pkg.tar.zst
 sudo pacman -Syu                         # 后续随发行版更新
 sudo pacman -R aetheris-loran             # 只卸载本包，不批量删除依赖
 ```

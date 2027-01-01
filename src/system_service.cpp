@@ -373,6 +373,10 @@ void SystemService::initSettings()
     m_screensaverTimeoutMinutes = m_settings->value(QStringLiteral("screensaverTimeout"), 15).toInt();
     m_showOverscanGuides = m_settings->value(QStringLiteral("showOverscanGuides"), false).toBool();
     m_themeMode = m_settings->value(QStringLiteral("themeMode"), QStringLiteral("light")).toString();
+    const QString rawLang = m_settings->value(QStringLiteral("language"), QStringLiteral("zh_CN")).toString().trimmed();
+    m_language = (rawLang.startsWith(QStringLiteral("en"), Qt::CaseInsensitive))
+        ? QStringLiteral("en_US")
+        : QStringLiteral("zh_CN");
     m_motionSpeed = m_settings->value(QStringLiteral("motionSpeed"), QStringLiteral("normal")).toString();
     m_showTopShelf = m_settings->value(QStringLiteral("showTopShelf"), true).toBool();
     m_autoLoginEnabled = m_settings->value(QStringLiteral("autoLoginEnabled"), true).toBool();
@@ -415,6 +419,21 @@ void SystemService::setThemeMode(const QString &v)
     if (m_themeMode != v) {
         m_themeMode = v;
         if (m_settings) m_settings->setValue(QStringLiteral("themeMode"), v);
+        emit settingsChanged();
+    }
+}
+
+void SystemService::setLanguage(const QString &v)
+{
+    const QString normalized = v.trimmed().startsWith(QStringLiteral("en"), Qt::CaseInsensitive)
+        ? QStringLiteral("en_US")
+        : QStringLiteral("zh_CN");
+    if (m_language != normalized) {
+        m_language = normalized;
+        if (m_settings) {
+            m_settings->setValue(QStringLiteral("language"), normalized);
+            m_settings->sync();
+        }
         emit settingsChanged();
     }
 }
@@ -471,6 +490,7 @@ void SystemService::resetAllSettings()
     m_screensaverTimeoutMinutes = 15;
     m_showOverscanGuides = false;
     m_themeMode = QStringLiteral("light");
+    m_language = QStringLiteral("zh_CN");
     m_motionSpeed = QStringLiteral("normal");
     m_showTopShelf = true;
     m_autoLoginEnabled = true;
@@ -482,6 +502,7 @@ void SystemService::resetAllSettings()
         m_settings->setValue(QStringLiteral("screensaverTimeout"), 15);
         m_settings->setValue(QStringLiteral("showOverscanGuides"), false);
         m_settings->setValue(QStringLiteral("themeMode"), QStringLiteral("light"));
+        m_settings->setValue(QStringLiteral("language"), QStringLiteral("zh_CN"));
         m_settings->setValue(QStringLiteral("motionSpeed"), QStringLiteral("normal"));
         m_settings->setValue(QStringLiteral("showTopShelf"), true);
         m_settings->setValue(QStringLiteral("autoLoginEnabled"), true);

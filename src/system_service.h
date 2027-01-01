@@ -139,6 +139,7 @@ class SystemService : public QObject
     Q_PROPERTY(int screensaverTimeoutMinutes READ screensaverTimeoutMinutes WRITE setScreensaverTimeoutMinutes NOTIFY settingsChanged)
     Q_PROPERTY(bool showOverscanGuides READ showOverscanGuides WRITE setShowOverscanGuides NOTIFY settingsChanged)
     Q_PROPERTY(QString themeMode READ themeMode WRITE setThemeMode NOTIFY settingsChanged)
+    Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY settingsChanged)
     Q_PROPERTY(QString motionSpeed READ motionSpeed WRITE setMotionSpeed NOTIFY settingsChanged)
     Q_PROPERTY(bool showTopShelf READ showTopShelf WRITE setShowTopShelf NOTIFY settingsChanged)
     Q_PROPERTY(bool autoLoginEnabled READ autoLoginEnabled WRITE setAutoLoginEnabled NOTIFY settingsChanged)
@@ -257,6 +258,8 @@ public:
     void setShowOverscanGuides(bool v);
     QString themeMode() const { return m_themeMode; }
     void setThemeMode(const QString &v);
+    QString language() const { return m_language; }
+    void setLanguage(const QString &v);
     QString motionSpeed() const { return m_motionSpeed; }
     void setMotionSpeed(const QString &v);
     bool showTopShelf() const { return m_showTopShelf; }
@@ -553,6 +556,7 @@ private:
     int m_screensaverTimeoutMinutes = 15;
     bool m_showOverscanGuides = false;
     QString m_themeMode = "light";
+    QString m_language = QStringLiteral("zh_CN");
     QString m_motionSpeed = "normal";
     bool m_showTopShelf = true;
     bool m_autoLoginEnabled = true;

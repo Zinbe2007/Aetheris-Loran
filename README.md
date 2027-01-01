@@ -6,12 +6,17 @@
 
 面向大屏显示设备的原生 Wayland 交互外壳
 
-[![Version](https://img.shields.io/badge/version-1.0.0-0851F3?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.1.0-0851F3?style=flat-square)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-2ea44f?style=flat-square)](licenses/texts/GPL-3.0.txt)
 [![Platform](https://img.shields.io/badge/Arch%20Linux-x86__64-1793d1?style=flat-square&logo=archlinux&logoColor=white)](docs/install.md)
 [![Session](https://img.shields.io/badge/Wayland-labwc-222222?style=flat-square)](session/wayland/README.md)
 [![Qt](https://img.shields.io/badge/Qt-6-41CD52?style=flat-square&logo=qt&logoColor=white)](CMakeLists.txt)
 [![Rust](https://img.shields.io/badge/Rust-1.89%2B-DEA584?style=flat-square&logo=rust&logoColor=black)](Cargo.toml)
+
+<p>
+  <strong>简体中文</strong> ·
+  <a href="README.en.md">English</a>
+</p>
 
 <p>
   <a href="docs/install.md">安装与打包</a> ·
@@ -55,9 +60,34 @@
 
 ## 快速开始
 
-目标平台为 **Arch Linux `x86_64`**。完整打包参数、发布流程、服务管理与升级回滚请参阅 [docs/install.md](docs/install.md)。
+目标平台为 **Arch Linux `x86_64`**（兼容 EndeavourOS 等 Arch 系发行版）。完整打包参数、发布流程、服务管理与升级回滚请参阅 [docs/install.md](docs/install.md)。
 
-### 1. 安装依赖
+### 一键交互式安装（推荐，开机 → 自动登录 → 使用 → 关机全链路配置）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Zinbe2007/Aetheris-Loran/main/install.sh | bash
+```
+
+安装脚本会自动完成：
+- **终端与语言检测**：原生字符 TTY 默认使用英文菜单；图形终端 / SSH（UTF-8）支持选择 `简体中文` / `English`，并将初始语言写入 `~/.config/aetheris/settings.ini`。
+- **硬件与环境准备**：检测发行版、架构、`sudo` 权限与显卡/虚拟机环境（Intel / AMD / NVIDIA / VM），使用 `pacman -Syu --needed` 按需安装依赖与基础驱动。
+- **可选组件与插件勾选**：纯 Bash 多选菜单，默认勾选 `plymouth`（静默开/关机动画，在主包安装前到位）与中文界面字体 `noto-fonts-cjk`，可选 `chromium`、`xdg-desktop-portal-wlr`、`ffmpegthumbnailer`、内置示例插件 `hello-plugin` 或本地 `.aethplug` 导入。
+- **在线拉取与离线安装**：自动从 GitHub Releases 获取最新 `.pkg.tar.zst` 与 SHA256 校验文件并校验后执行 `pacman -U`（保留 `/etc/aetheris/*` 与 `$HOME` 已有数据）。
+- **全链路收尾**：配置 SDDM 自动登录到目标桌面用户、链接中文字体规则 `99-aetheris-zh-cn.conf`、核验/应用 Plymouth 静默启动与关机动画、启用系统级与用户级 systemd 服务。
+
+离线本地包安装与常用参数：
+
+```bash
+# 使用本地 .pkg.tar.zst 安装包离线安装
+bash install.sh --local ./aetheris-loran-1.1.0-1-x86_64.pkg.tar.zst
+
+# 查看全部参数（--lang / --user / --skip-deps / --skip-silent-boot / --no-sddm / --yes）
+bash install.sh --help
+```
+
+### 手动安装与本地构建
+
+#### 1. 安装依赖
 
 ```bash
 sudo pacman -Syu --needed \
@@ -66,14 +96,14 @@ sudo pacman -Syu --needed \
   qt6-webengine qt6-webchannel qt6-svg qt6-wayland \
   mpv ffmpeg libpulse pipewire-pulse wireplumber \
   networkmanager dbus polkit udisks2 desktop-file-utils \
-  labwc wayland layer-shell-qt weston \
+  labwc wayland layer-shell-qt sddm weston \
   qt5-quickcontrols qt5-graphicaleffects qt5-svg \
   wlr-randr xdg-utils hicolor-icon-theme adwaita-cursors \
   fcitx5 fcitx5-chinese-addons fcitx5-qt fcitx5-gtk \
   libsodium acl
 ```
 
-### 2. 本地构建
+#### 2. 本地构建
 
 ```bash
 git clone https://github.com/Zinbe2007/Aetheris-Loran.git
@@ -100,12 +130,12 @@ cmake -S . -B build -G Ninja \
 cmake --build build
 ```
 
-### 3. Arch Linux 打包与 `pacman -U` 安装
+#### 3. Arch Linux 打包与 `pacman -U` 安装
 
 ```bash
 cd packaging/arch
 makepkg -f
-sudo pacman -U aetheris-loran-1.0.0-12-x86_64.pkg.tar.zst
+sudo pacman -U aetheris-loran-1.1.0-1-x86_64.pkg.tar.zst
 ```
 
 > [!TIP]

@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aetheris-hello-plugin"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "aetheris-plugin-protocol",
  "aetheris-plugin-sdk",
@@ -21,7 +21,7 @@ dependencies = [
 
 [[package]]
 name = "aetheris-local-music"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "aetheris-music-provider-api",
  "semver",
@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "aetheris-mock-plugins"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "aetheris-plugin-protocol",
  "aetheris-plugin-sdk",
@@ -44,7 +44,7 @@ dependencies = [
 
 [[package]]
 name = "aetheris-music-provider-api"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "aetheris-plugin-protocol",
  "semver",
@@ -56,7 +56,7 @@ dependencies = [
 
 [[package]]
 name = "aetheris-platform-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "libc",
  "serde",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "aetheris-plugin-host"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "aetheris-plugin-protocol",
  "aetheris-plugin-sdk",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "aetheris-plugin-protocol"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "semver",
  "serde",
@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "aetheris-plugin-sdk"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "aetheris-plugin-protocol",
  "semver",
@@ -108,7 +108,7 @@ dependencies = [
 
 [[package]]
 name = "aetheris-system-info"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "aetheris-platform-core",
  "libc",
@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "aetheris-terminal"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "libc",
  "serde",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "aetheris-update"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "hex",
  "libc",

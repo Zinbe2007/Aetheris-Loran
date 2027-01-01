@@ -97,6 +97,7 @@ QtObject {
     property int screensaverTimeoutMinutes: backend ? backend.screensaverTimeoutMinutes : 15
     property bool showOverscanGuides: backend ? backend.showOverscanGuides : false
     property string themeMode: backend ? backend.themeMode : "light"
+    property string language: backend ? backend.language : "zh_CN"
     property string motionSpeed: backend ? backend.motionSpeed : "normal"
     property bool showTopShelf: backend ? backend.showTopShelf : true
     property bool autoLoginEnabled: backend ? backend.autoLoginEnabled : true
@@ -356,6 +357,12 @@ QtObject {
     function setThemeMode(mode) {
         if (backend) backend.themeMode = mode
         else themeMode = mode
+    }
+
+    function setLanguage(lang) {
+        var normalized = String(lang || "").toLowerCase().indexOf("en") === 0 ? "en_US" : "zh_CN"
+        if (backend) backend.language = normalized
+        else language = normalized
     }
 
     function setShowTopShelf(enabled) {

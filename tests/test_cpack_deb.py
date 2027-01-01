@@ -59,7 +59,7 @@ def test_deb_control_metadata():
     info = res.stdout
     required_fields = {
         "Package: aetheris-loran": False,
-        "Version: 1.0.0": False,
+        "Version: 1.1.0": False,
         "Architecture: amd64": False,
         "Section: x11": False
     }

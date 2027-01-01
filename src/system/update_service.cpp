@@ -9,7 +9,7 @@
 #include <QStandardPaths>
 
 #ifndef AETHERIS_VERSION
-#define AETHERIS_VERSION "1.0.0"
+#define AETHERIS_VERSION "1.1.0"
 #endif
 
 UpdateService::UpdateService(QObject *parent)

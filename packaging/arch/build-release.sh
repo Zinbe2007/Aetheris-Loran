@@ -4,7 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-OUT_DIR="${1:-$REPO_ROOT/dist/release-1.0.0}"
+OUT_DIR="${1:-$REPO_ROOT/dist/release-1.1.0}"
 if [ "$#" -gt 0 ]; then shift; fi
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
